@@ -246,15 +246,6 @@ class ExecutionLogsService:
         """
         return await self.delete_logs(execution_id)
 
-    async def delete_all_logs(self) -> int:
-        """
-        Delete all logs from the database.
-
-        Returns:
-            Number of deleted logs
-        """
-        return await self.repository.delete_all()
-
 
 # --- Logs Writer Functions ---
 

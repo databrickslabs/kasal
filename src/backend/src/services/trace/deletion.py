@@ -273,27 +273,6 @@ class TraceDeletion:
             )
             raise
 
-    async def delete_all_traces(self: _TraceStore) -> DeleteTraceResponse:
-        """
-        Delete all execution traces.
-
-        Returns:
-            DeleteTraceResponse with information about deleted traces
-        """
-        try:
-            deleted_count = await self.repository.delete_all()
-            return DeleteTraceResponse(
-                deleted_traces=deleted_count,
-                message=f"Successfully deleted all traces ({deleted_count} total)",
-            )
-
-        except SQLAlchemyError as e:
-            logger.error("Database error deleting all traces: %s", e, exc_info=True)
-            raise
-        except Exception as e:
-            logger.error("Error deleting all traces: %s", e, exc_info=True)
-            raise
-
     async def delete_all_traces_for_group(
         self: _TraceStore, group_context: GroupContext
     ) -> DeleteTraceResponse:

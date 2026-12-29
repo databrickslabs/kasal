@@ -200,14 +200,15 @@ class TestRunFlowInProcessDeep:
         assert r["status"] == "FAILED"
         assert "bridge_fail" in r["error"]
 
-    def test_deep_gc_group_ids_fallback(self):
-        """A group context with no primary group id still runs to completion."""
+    def test_deep_gc_without_a_primary_group_fails_the_run(self):
+        """Fail-closed: a context naming no teamspace stops the run as FAILED."""
         gc = MagicMock(spec=[])
         gc.group_ids = ["fallback_gid"]
         gc.access_token = "tok"
         gc.group_email = "e@e.com"
         r = _run_with_stubs(FlowRunStubs(group_context=gc))
-        assert r["status"] == "COMPLETED"
+        assert r["status"] == "FAILED"
+        assert "names no teamspace" in r["error"]
 
 
 class TestDeepAsyncBranches:

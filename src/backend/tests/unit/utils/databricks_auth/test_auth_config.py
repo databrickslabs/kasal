@@ -4,6 +4,7 @@ import os
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from src.utils.databricks_auth import AuthContext, DatabricksAuth
@@ -353,15 +354,24 @@ class TestRefreshServiceToken:
             assert await auth._refresh_service_token() is None
 
     @pytest.mark.asyncio
-    async def test_raises(self):
-        auth = make_auth(client_id="c", client_secret="s")
-        with patch.object(
-            auth,
-            "_get_service_principal_token",
-            new_callable=AsyncMock,
-            side_effect=Exception("fail"),
+    async def test_a_failed_mint_refreshes_nothing(self):
+        """The SDK cannot configure and the OIDC endpoint is down: no token, no raise."""
+        auth = make_auth(
+            client_id="c", client_secret="s", workspace_host="https://example.com"
+        )
+        client = AsyncMock()
+        client.post.side_effect = httpx.ConnectError("endpoint down")
+        with (
+            patch(
+                "src.utils.service_principal_oauth.WorkspaceClient",
+                side_effect=ValueError("cannot configure default credentials"),
+            ),
+            patch("src.utils.service_principal_oauth.httpx.AsyncClient") as http,
         ):
+            http.return_value.__aenter__ = AsyncMock(return_value=client)
+            http.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._refresh_service_token() is None
+        assert auth._service_token is None
 
 
 class TestSimpleAccessors:

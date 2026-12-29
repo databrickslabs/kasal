@@ -112,10 +112,11 @@ one another engineer can name:
 - **Keep the public import path stable.** Re-export from the package
   `__init__.py` / `index.ts` so call sites do not churn.
 
-**Known offenders.** No source file is over the 1500 ceiling, and three are
-over the 800 target (2026-12-29). There is no hand-maintained table here: a list
-goes stale the week it is written (an earlier one named 8 files, three of them
-under paths that no longer existed). Ask the tree instead:
+**Known offenders.** None: no source or test file is over the 800 target
+(2026-12-29), and the size ratchet's file baseline is empty, so the first file to
+cross it fails that test. There is no hand-maintained table here: a list goes
+stale the week it is written (an earlier one named 8 files, three of them under
+paths that no longer existed). Ask the tree instead:
 
 ```bash
 # worst offenders, source only
@@ -128,11 +129,8 @@ The `$2 != "total"` matters: `wc -l` emits a `total` row per batch, and without
 it the count reads one too high — which is exactly how the number above was
 previously wrong.
 
-The three over the target are `services/mlflow/mlflow_setup.py` and
-`utils/databricks_auth.py`, where what is left is broad "tracing / auth must
-never fail" catches that tests pin, and the frontend
-`features/executions/trace/lib/traceEventProcessors.ts`. Do not add to a file
-over the target; shrink it when you are in it.
+Keep it at none: when a change would take a file over the target, split it
+along a seam as part of that change.
 
 Counts drift with every commit: treat the files above as "which files", not as
 current sizes, and run the command when the number matters.

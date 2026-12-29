@@ -36,11 +36,7 @@ BEARER_PREFIX_STRIP = re.compile(r"\[\s*7\s*:\s*\]$")
 # Fragments outside this change's ownership, recorded rather than silently
 # allowed. Each entry must still match, so fixing one fails this test until the
 # entry is removed — the list can only shrink.
-KNOWN_OFFENDERS = {
-    # INFO in the MLflow subprocess: "prefix" of the SPN auth header. Seven
-    # characters is "Bearer " on the normal path, but token text otherwise.
-    ("services/mlflow/mlflow_setup.py", "auth_header[:7]"),
-}
+KNOWN_OFFENDERS: set[tuple[str, str]] = set()
 
 
 def _findings():

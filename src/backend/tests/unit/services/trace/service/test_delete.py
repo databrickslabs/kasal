@@ -323,42 +323,6 @@ class TestDeleteTracesByJobIdWithGroupCheck:
             )
 
 
-# =========================================================================
-# delete_all_traces
-# =========================================================================
-class TestDeleteAllTraces:
-
-    @pytest.mark.asyncio
-    async def test_deletes_all(self, service, mock_trace_repo):
-        mock_trace_repo.delete_all = AsyncMock(return_value=100)
-
-        result = await service.delete_all_traces()
-        assert result.deleted_traces == 100
-        assert "100" in result.message
-
-    @pytest.mark.asyncio
-    async def test_zero_deleted(self, service, mock_trace_repo):
-        mock_trace_repo.delete_all = AsyncMock(return_value=0)
-
-        result = await service.delete_all_traces()
-        assert result.deleted_traces == 0
-
-    @pytest.mark.asyncio
-    async def test_sqlalchemy_error_propagates(self, service, mock_trace_repo):
-        mock_trace_repo.delete_all = AsyncMock(side_effect=SQLAlchemyError("db"))
-        with pytest.raises(SQLAlchemyError):
-            await service.delete_all_traces()
-
-    @pytest.mark.asyncio
-    async def test_generic_exception_propagates(self, service, mock_trace_repo):
-        mock_trace_repo.delete_all = AsyncMock(side_effect=RuntimeError("fail"))
-        with pytest.raises(RuntimeError):
-            await service.delete_all_traces()
-
-
-# =========================================================================
-# delete_all_traces_for_group
-# =========================================================================
 class TestDeleteAllTracesForGroup:
 
     @pytest.mark.asyncio

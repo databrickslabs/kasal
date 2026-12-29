@@ -7,6 +7,7 @@ import pytest
 
 from src.services.agent_builder import crew_child_run
 from src.services.agent_builder.crew_child_run import CrewChildRun
+from src.services.execution.run_tenant import RunTenantError
 from src.utils.auth_store import AuthStoreNotRegistered
 
 MODULE = "src.services.agent_builder.crew_child_run"
@@ -267,8 +268,13 @@ class TestAdoptCrewGroupContext:
 
     def test_the_token_reaches_the_llm_callback_threads(self):
         user_context = MagicMock()
+        # The context reads back as the one just set, as the real ContextVar does.
+        user_context.get_group_context.side_effect = lambda: (
+            user_context.set_group_context.call_args.args[0]
+        )
         with (
             patch("src.utils.user_context.UserContext", user_context),
+            patch("src.services.execution.run_tenant.UserContext", user_context),
             patch("src.services.llm.manager.set_subprocess_user_token") as thread_token,
         ):
             crew_child_run.adopt_crew_group_context(
@@ -279,6 +285,17 @@ class TestAdoptCrewGroupContext:
         assert context.group_email == "g-1@subprocess"
         user_context.set_user_token.assert_called_once_with("tok")
         thread_token.assert_called_once_with("tok")
+
+    def test_a_context_that_did_not_take_stops_the_run(self):
+        user_context = MagicMock()
+        user_context.get_group_context.return_value = None
+        with (
+            patch("src.services.execution.run_tenant.UserContext", user_context),
+            pytest.raises(RunTenantError, match="did not take effect"),
+        ):
+            crew_child_run.adopt_crew_group_context(
+                {"group_id": "g-1"}, None, MagicMock()
+            )
 
 
 class TestContextWindows:

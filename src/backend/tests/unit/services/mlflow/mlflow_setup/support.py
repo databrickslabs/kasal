@@ -106,4 +106,8 @@ def llm_response(content, reasoning=None):
 
 
 def logged(log, level):
-    return " ".join(str(c.args[0]) for c in getattr(log, level).call_args_list)
+    """Every message logged at ``level``, rendered as logging would render it."""
+    return " ".join(
+        str(c.args[0]) % c.args[1:] if len(c.args) > 1 else str(c.args[0])
+        for c in getattr(log, level).call_args_list
+    )

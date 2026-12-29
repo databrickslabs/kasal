@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import delete, func
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.sql.elements import ColumnElement
@@ -233,52 +233,32 @@ class ExecutionHistoryDeletion:
             "flow_state_count": flow_state_count,
         }
 
-    async def delete_all_executions(
-        self, group_ids: Optional[List[str]] = None
-    ) -> Dict[str, int]:
+    async def delete_all_executions(self, group_ids: List[str]) -> Dict[str, int]:
         """
-        Delete all executions and associated data for specified groups.
+        Delete every run of these groups and the rows that reference them.
 
         Args:
-            group_ids: List of group IDs to filter deletions. If provided, only
-                      executions belonging to these groups will be deleted.
-                      If None, deletes ALL executions (admin/system access only).
+            group_ids: The groups whose runs go. Required and non-empty: there is
+                no "every group" form, so an empty scope cannot wipe every
+                tenant's runs.
 
         Returns:
             Dictionary with deletion counts
+
+        Raises:
+            ValueError: ``group_ids`` is empty; nothing is deleted.
         """
+        if not group_ids:
+            raise ValueError("Deleting runs needs at least one group")
         # ALWAYS use the session passed to the repository
         if not self.session:
             raise RuntimeError("ExecutionHistoryRepository requires a session")
-        return await self._delete_all_executions_with_session(
-            self.session, group_ids=group_ids, commit=False
-        )
-
-    async def _delete_all_executions_with_session(
-        self,
-        session: AsyncSession,
-        group_ids: Optional[List[str]] = None,
-        commit: bool = False,
-    ) -> Dict[str, int]:
-        """Delete every run of ``group_ids`` (no groups: every run) on ``session``."""
-        try:
-            if group_ids and len(group_ids) > 0:
-                counts = await self._delete_group_runs(session, group_ids)
-                if counts is None:
-                    return _no_runs()
-            else:
-                counts = await self._delete_every_run(session)
-
-            # Flush to ensure operations are sent to database
-            await session.flush()
-            # Commit only when the caller asked for it; this repository never owns a session
-            if commit:
-                await session.commit()
-            return counts
-        except Exception:
-            if commit:
-                await session.rollback()
-            raise
+        counts = await self._delete_group_runs(self.session, group_ids)
+        if counts is None:
+            return _no_runs()
+        # Flush so the deletes reach the database; the caller owns the commit.
+        await self.session.flush()
+        return counts
 
     async def _delete_group_runs(
         self, session: AsyncSession, group_ids: List[str]
@@ -331,31 +311,6 @@ class ExecutionHistoryDeletion:
             "task_status_count": rowcount(task_status_result),
             "error_trace_count": rowcount(error_trace_result),
             "flow_state_count": flow_state_count,
-        }
-
-    @staticmethod
-    async def _delete_every_run(session: AsyncSession) -> Dict[str, int]:
-        """Delete every run and every row that references one (admin/system access)."""
-        task_status_result = await session.execute(delete(TaskStatus))
-        error_trace_result = await session.execute(delete(ErrorTrace))
-        # Execution traces (FK to executionhistory.id and .job_id)
-        await session.execute(delete(ExecutionTrace))
-        # Billing records (FK to executionhistory.job_id)
-        await session.execute(delete(LLMUsageBilling))
-
-        count_result = await session.execute(
-            select(func.count()).select_from(ExecutionHistory)
-        )
-        run_count = count_result.scalar() or 0
-        await session.execute(delete(ExecutionHistory))
-
-        # Every execution is gone, so every flow state is orphaned.
-        flow_state_result = await session.execute(delete(FlowState))
-        return {
-            "run_count": run_count,
-            "task_status_count": rowcount(task_status_result),
-            "error_trace_count": rowcount(error_trace_result),
-            "flow_state_count": rowcount(flow_state_result) or 0,
         }
 
     async def delete_older_than(self, cutoff: datetime) -> Dict[str, int]:

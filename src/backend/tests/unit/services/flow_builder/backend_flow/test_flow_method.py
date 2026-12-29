@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.execution.run_tenant import RunTenantError
 from src.services.flow_builder.backend_flow import BackendFlow
+from src.utils.user_context import GroupContext, UserContext
 
 
 class TestFlowMethod:
@@ -50,25 +52,19 @@ class TestFlowMethod:
             "edges": [],
             "flow_config": {},
         }
-        group_ctx = MagicMock()
+        group_ctx = GroupContext(group_ids=["g-1"])
         bf._config = {"group_context": group_ctx}
 
-        with (
-            patch(
-                "src.utils.user_context.UserContext.set_group_context"
-            ) as mock_set_ctx,
-            patch(
-                "src.services.flow_builder.backend_flow.FlowBuilder.build_flow",
-                new=AsyncMock(return_value=MagicMock()),
-            ),
+        with patch(
+            "src.services.flow_builder.backend_flow.FlowBuilder.build_flow",
+            new=AsyncMock(return_value=MagicMock()),
         ):
             await bf.flow()
-        # Called at least once (may be called multiple times from flow() and _init_callbacks())
-        assert mock_set_ctx.call_count >= 1
-        mock_set_ctx.assert_called_with(group_ctx)
+        assert UserContext.get_group_context() is group_ctx
 
     @pytest.mark.asyncio
-    async def test_flow_group_context_import_error(self):
+    async def test_flow_stops_when_the_group_context_cannot_be_set(self):
+        """Fail-closed: the flow is never built under a context that did not apply."""
         bf = BackendFlow(job_id="job-1")
         bf._flow_data = {
             "id": None,
@@ -78,20 +74,35 @@ class TestFlowMethod:
             "edges": [],
             "flow_config": {},
         }
-        bf._config = {"group_context": MagicMock()}
+        bf._config = {"group_context": GroupContext(group_ids=["g-1"])}
+        build_flow = AsyncMock(return_value=MagicMock())
 
         with (
             patch(
                 "src.utils.user_context.UserContext.set_group_context",
-                side_effect=Exception("no mod"),
+                side_effect=RuntimeError("context store unavailable"),
             ),
             patch(
                 "src.services.flow_builder.backend_flow.FlowBuilder.build_flow",
-                new=AsyncMock(return_value=MagicMock()),
+                new=build_flow,
             ),
         ):
-            result = await bf.flow()
-        assert result is not None
+            with pytest.raises(RuntimeError, match="context store unavailable"):
+                await bf.flow()
+        build_flow.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_kickoff_fails_the_run_when_the_context_did_not_take(self):
+        bf = BackendFlow(job_id="job-1")
+        bf._config = {"group_context": GroupContext(group_ids=["g-1"])}
+        with (
+            patch(
+                "src.services.execution.run_tenant.UserContext.get_group_context",
+                return_value=None,
+            ),
+            pytest.raises(RunTenantError, match="did not take effect"),
+        ):
+            await bf.kickoff()
 
     @pytest.mark.asyncio
     async def test_flow_load_from_db_when_no_flow_data_no_nodes(self):

@@ -194,13 +194,21 @@ class TestSetTraceAttributes:
         assert arg_map["execution.version"] == "1.0"
         assert arg_map["execution.process_type"] == "sequential"
 
-    def test_handles_set_attribute_exception(self):
+    def test_a_count_with_no_length_is_logged_not_raised(self):
         span = MagicMock()
-        span.set_attribute.side_effect = RuntimeError("attr error")
         mock_logger = Mock()
 
-        set_trace_attributes(span, {"run_name": "Test"}, async_logger=mock_logger)
+        set_trace_attributes(
+            span, {"run_name": "Test", "agents": 5}, async_logger=mock_logger
+        )
+
         mock_logger.debug.assert_called()
+        set_keys = [c[0][0] for c in span.set_attribute.call_args_list]
+        assert set_keys[:3] == [
+            "execution.name",
+            "execution.version",
+            "execution.process_type",
+        ]
 
 
 class TestExtractTraceOutputs:
@@ -247,18 +255,17 @@ class TestExtractTraceOutputs:
         result = extract_trace_outputs(result_obj)
         assert result.get("token_usage") == {"total": 100}
 
-    def test_handles_exception(self):
-        # If accessing result_obj attributes raises, should return {}
-        result_obj = MagicMock()
-        # Make hasattr() return True but accessing the attribute raises
-        type(result_obj).raw = property(
-            lambda self: (_ for _ in ()).throw(RuntimeError("attr error"))
-        )
+    def test_a_tasks_output_that_is_not_a_list_is_skipped(self):
+        result_obj = MagicMock(spec=["raw", "tasks_output", "token_usage"])
+        result_obj.raw = "Final"
+        result_obj.tasks_output = 42
+        result_obj.token_usage = {"total": 7}
         mock_logger = Mock()
 
         result = extract_trace_outputs(result_obj, async_logger=mock_logger)
-        # Should return whatever it could extract (likely empty or partial)
-        assert isinstance(result, dict)
+
+        assert result == {"raw": "Final", "token_usage": {"total": 7}}
+        mock_logger.debug.assert_called()
 
 
 class TestLogMlflowStateAdditional:

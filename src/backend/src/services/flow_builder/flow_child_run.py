@@ -65,11 +65,6 @@ def _record(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
 
-def group_id_of(group_context: object) -> Optional[str]:
-    """The tenant this run belongs to: its group context's primary group."""
-    return _text(getattr(group_context, "primary_group_id", None))
-
-
 def adopt_group_context(
     group_context: Optional[GroupContext],
     flow_config: dict[str, object],
@@ -78,24 +73,21 @@ def adopt_group_context(
     """Carry the run's tenant into this interpreter; return its group id.
 
     ContextVars do not cross processes, so the group context (and the OBO
-    token, when the run has one) is set again here.
+    token, when the run has one) is set again here. A context that names no
+    teamspace, or does not take effect, stops the run (``RunTenantError``):
+    authentication reads it, so carrying on would use whatever was there.
     """
-    group_id = group_id_of(group_context)
-    if group_context is None or not group_id:
+    if group_context is None:
         return None
+    from src.services.execution.run_tenant import apply_run_group_context
     from src.utils.user_context import UserContext
 
-    UserContext.set_group_context(group_context)
-    log.info("%s UserContext set with group_id: %s", LABEL, group_id)
+    group_id = apply_run_group_context(group_context)
+    log.info("%s UserContext set and verified with group_id: %s", LABEL, group_id)
     user_token = _text(flow_config.get("user_token"))
     if user_token:
         UserContext.set_user_token(user_token)
         log.info("%s UserContext set with OBO token", LABEL)
-    verify = UserContext.get_group_context()
-    if getattr(verify, "primary_group_id", None) == group_id:
-        log.info("%s UserContext verified: %s", LABEL, group_id)
-    else:
-        log.error("%s UserContext verification failed: %s", LABEL, verify)
     return group_id
 
 

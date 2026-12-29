@@ -340,7 +340,7 @@ class FlowRunnerService:
                     )
                 except FlowPausedForApprovalException as pause_exc:
                     return await self._record_pause(
-                        execution_id, pause_exc, "run_flow_internal", hitl_flag=True
+                        execution_id, pause_exc, "run_flow_internal"
                     )
                 except Exception as kickoff_error:
                     logger.error(
@@ -468,12 +468,11 @@ class FlowRunnerService:
         execution_id: int,
         pause_exc: FlowPausedForApprovalException,
         where: str,
-        *,
-        hitl_flag: bool,
     ) -> RunOutcome:
         """A HITL pause: WAITING_FOR_APPROVAL, the checkpoint saved for the resume.
 
-        The flow paused at a HITL gate: not an error, a controlled pause.
+        The flow paused at a HITL gate: not an error, a controlled pause. The
+        result has the same keys whichever path paused (saved or unsaved flow).
         """
         logger.info("🚦 Flow paused for approval at gate %s", pause_exc.gate_node_id)
         logger.info("   Approval ID: %s", pause_exc.approval_id)
@@ -500,24 +499,18 @@ class FlowRunnerService:
                 hitl_session, execution_id, pause_exc, where
             )
 
-        paused: RunOutcome = {
+        return {
             "success": True,  # Not a failure - controlled pause
             "paused_for_approval": True,
+            # Critical: the flow child's result reader checks this key
+            "hitl_paused": True,
+            "approval_id": pause_exc.approval_id,
+            "gate_node_id": pause_exc.gate_node_id,
+            "message": pause_exc.message,
+            "execution_id": execution_id,
+            "flow_uuid": pause_exc.flow_uuid,
+            "crew_sequence": pause_exc.crew_sequence,
         }
-        if hitl_flag:
-            # Critical: process_flow_executor.py checks this key
-            paused["hitl_paused"] = True
-        paused.update(
-            {
-                "approval_id": pause_exc.approval_id,
-                "gate_node_id": pause_exc.gate_node_id,
-                "message": pause_exc.message,
-                "execution_id": execution_id,
-                "flow_uuid": pause_exc.flow_uuid,
-                "crew_sequence": pause_exc.crew_sequence,
-            }
-        )
-        return paused
 
     async def _save_pause_checkpoint(
         self,
@@ -688,9 +681,7 @@ class FlowRunnerService:
                         execution_id, job_id, config.get("group_id"), result
                     )
                 except FlowPausedForApprovalException as pause_exc:
-                    return await self._record_pause(
-                        execution_id, pause_exc, "run_flow", hitl_flag=False
-                    )
+                    return await self._record_pause(execution_id, pause_exc, "run_flow")
                 except Exception as kickoff_error:
                     logger.error(
                         "Error executing flow %s: %s",

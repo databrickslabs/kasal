@@ -6,7 +6,25 @@ paths) or the access log, and nothing uvicorn logs reaches the console.
 """
 
 import logging
-from typing import Callable
+from typing import Callable, Optional
+
+#: How many arguments uvicorn's access call passes: ``logger.info('%s - "%s %s
+#: HTTP/%s" %d', client_addr, method, path, http_version, status)`` in both
+#: ``protocols/http/h11_impl.py`` and ``httptools_impl.py``.
+_UVICORN_ACCESS_ARGS = 5
+
+
+def request_path(record: logging.LogRecord) -> Optional[str]:
+    """The request path of a uvicorn access record; None for any other record.
+
+    uvicorn hands the request over as the record's ``args``. Its
+    ``AccessFormatter`` adds ``request_line`` and ``client_addr`` attributes, but
+    only to a COPY it formats, so a handler never sees them on the record.
+    """
+    args = record.args
+    if isinstance(args, tuple) and len(args) == _UVICORN_ACCESS_ARGS:
+        return str(args[2])
+    return None
 
 
 class APIRequestFilter:
@@ -22,22 +40,17 @@ class APIRequestFilter:
 
     def filter_and_log(self, record: logging.LogRecord) -> bool:
         """Log ``record``'s request line where it belongs; always ``False``, so
-        the record itself goes no further (not to the console)."""
-        client_addr = getattr(record, "client_addr", "-")
-        status_code = getattr(record, "status_code", "-")
-        request_line = str(getattr(record, "request_line", "-"))
+        the record itself goes no further (not to the console).
 
-        # Skip empty or placeholder requests
-        if request_line == "-":
+        A record that is not a request line is dropped, as it always was.
+        """
+        path = request_path(record)
+        if path is None:
             return False
-
-        msg = f'{client_addr} - "{request_line}" {status_code}'
-
-        # Route API requests to the API log file
-        if "/api/" in request_line:
-            self.api_logger.info(msg)
-        else:
-            self.access_logger.info(msg)
+        # uvicorn's own message: 'client - "METHOD /path HTTP/1.1" status'.
+        line = record.getMessage()
+        target = self.api_logger if "/api/" in path else self.access_logger
+        target.info(line)
         return False
 
 

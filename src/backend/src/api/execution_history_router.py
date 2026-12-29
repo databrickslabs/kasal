@@ -290,9 +290,10 @@ async def delete_all_executions(
         raise ForbiddenError("Only admins can delete the whole run history")
     if job_id is not None:
         raise BadRequestError("Use DELETE /executions/{job_id} to delete one run")
-    if len(group_context.group_ids or []) != 1:
+    group_ids = group_context.group_ids or []
+    if len(group_ids) != 1:
         raise BadRequestError("Select a workspace before deleting its run history")
-    return await service.delete_all_executions(group_ids=group_context.group_ids)
+    return await service.delete_all_executions(group_ids=group_ids)
 
 
 @router.delete("/history/{execution_id}", response_model=DeleteResponse)

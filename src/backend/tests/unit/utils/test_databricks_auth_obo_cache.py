@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.utils import auth_caches
 from src.utils import databricks_auth as auth
 from src.utils.databricks_auth import _databricks_auth, get_auth_context
 
@@ -43,7 +44,7 @@ class _AnotherThreadWritesDuringTheScan:
         if not self.fired:
             self.fired = True
             other = threading.Thread(
-                target=auth._obo_cache_put, args=("from-another-thread", "b")
+                target=auth_caches._obo_cache_put, args=("from-another-thread", "b")
             )
             other.start()
             other.join()
@@ -57,10 +58,10 @@ def test_a_put_from_another_thread_during_the_scan_does_not_raise():
     trap = _AnotherThreadWritesDuringTheScan()
     auth._OBO_VALIDATION_CACHE["trap"] = (None, trap)  # type: ignore[assignment]
 
-    auth._obo_cache_put("mine", "a@example.com")
+    auth_caches._obo_cache_put("mine", "a@example.com")
 
     assert trap.fired
-    assert auth._obo_cache_get("mine") == ("a@example.com",)
+    assert auth_caches._obo_cache_get("mine") == ("a@example.com",)
 
 
 def test_concurrent_puts_on_a_full_cache_do_not_raise():
@@ -71,7 +72,7 @@ def test_concurrent_puts_on_a_full_cache_do_not_raise():
     def hammer(worker: int) -> None:
         try:
             for i in range(3000):
-                auth._obo_cache_put(f"{worker}-{i}", None)
+                auth_caches._obo_cache_put(f"{worker}-{i}", None)
         except Exception as exc:  # noqa: BLE001 - the assertion reports it
             errors.append(exc)
 
@@ -141,7 +142,7 @@ class TestOboValidationCache:
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     return_value=self._mock_client(),
                 ) as mock_wc,
             ):
@@ -167,7 +168,7 @@ class TestOboValidationCache:
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     return_value=self._mock_client(),
                 ) as mock_wc,
             ):
@@ -194,7 +195,7 @@ class TestOboValidationCache:
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     return_value=self._mock_client(),
                 ) as mock_wc,
             ):
@@ -224,7 +225,7 @@ class TestOboValidationCache:
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     side_effect=Exception("bad token"),
                 ) as mock_wc,
                 patch.dict("os.environ", {}, clear=False),
@@ -243,7 +244,7 @@ class TestOboValidationCache:
         # Fill with expired entries up to the cap: put() prunes them
         for i in range(m._OBO_VALIDATION_CACHE_MAX):
             m._OBO_VALIDATION_CACHE[f"h{i}"] = (None, 0.0)
-        m._obo_cache_put("fresh", "id@example.com")
+        auth_caches._obo_cache_put("fresh", "id@example.com")
         assert list(m._OBO_VALIDATION_CACHE) == ["fresh"]
         # Fill with live entries up to the cap: put() clears rather than grow unbounded
         import time as _time
@@ -251,5 +252,5 @@ class TestOboValidationCache:
         live = _time.time() + 1000
         for i in range(m._OBO_VALIDATION_CACHE_MAX):
             m._OBO_VALIDATION_CACHE[f"l{i}"] = (None, live)
-        m._obo_cache_put("fresh2", "id2@example.com")
+        auth_caches._obo_cache_put("fresh2", "id2@example.com")
         assert list(m._OBO_VALIDATION_CACHE) == ["fresh2"]

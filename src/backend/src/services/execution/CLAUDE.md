@@ -65,6 +65,7 @@ services/
     ├── blocking_pools.py    # the two bounded pools the subprocess paths use
     ├── process_tree.py      # stop only the process trees WE spawned
     ├── subprocess_bootstrap.py  # what a spawned interpreter calls first
+    ├── run_tenant.py        # apply a run's teamspace context, fail-closed
     └── child_run.py         # the run steps both subprocesses share
 ```
 
@@ -77,7 +78,12 @@ drain, final teardown); what runs on the child's loop is the path's own
 `flow_child_result.py` for the dict a flow hands back). Those steps catch only
 what they can name: a failure the run cannot recover from reaches the entry
 point and becomes the run's FAILED result, so the auth store's fail-closed
-`AuthStoreNotRegistered` is never turned into a warning on the way. The run's
+`AuthStoreNotRegistered` is never turned into a warning on the way. The same
+goes for the run's teamspace: both children and `BackendFlow` apply it through
+`run_tenant.apply_run_group_context`, which raises `RunTenantError` when the
+context names no teamspace or does not take effect. LLM and PAT auth read that
+ambient context, so a swallowed failure would let the run carry on under
+whatever context the interpreter already held. The run's
 router session is held as a context manager
 (`asynccontextmanager(get_smart_db_session)()`) around the build and the run
 only, so its commit (or rollback) and close happen before the outcome is

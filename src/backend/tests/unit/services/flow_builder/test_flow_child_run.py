@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.execution.run_tenant import RunTenantError
 from src.services.flow_builder import flow_child_run
 from src.services.flow_builder.flow_child_run import FlowChildRun
 from src.utils.auth_store import AuthStoreNotRegistered
@@ -54,7 +55,10 @@ class TestAdoptGroupContext:
         context = MagicMock(primary_group_id="g-1")
         user_context = MagicMock()
         user_context.get_group_context.return_value = context
-        with patch("src.utils.user_context.UserContext", user_context):
+        with (
+            patch("src.utils.user_context.UserContext", user_context),
+            patch("src.services.execution.run_tenant.UserContext", user_context),
+        ):
             group_id = flow_child_run.adopt_group_context(
                 context, {"user_token": "tok"}, MagicMock()
             )
@@ -68,15 +72,27 @@ class TestAdoptGroupContext:
             assert flow_child_run.adopt_group_context(None, {}, MagicMock()) is None
         user_context.set_group_context.assert_not_called()
 
-    def test_a_context_that_did_not_stick_is_reported(self):
-        log = MagicMock()
+    def test_a_context_that_did_not_stick_stops_the_run(self):
         user_context = MagicMock()
         user_context.get_group_context.return_value = None
-        with patch("src.utils.user_context.UserContext", user_context):
+        with (
+            patch("src.services.execution.run_tenant.UserContext", user_context),
+            pytest.raises(RunTenantError, match="did not take effect"),
+        ):
             flow_child_run.adopt_group_context(
-                MagicMock(primary_group_id="g-1"), {}, log
+                MagicMock(primary_group_id="g-1"), {}, MagicMock()
             )
-        assert "verification failed" in log.error.call_args.args[0]
+
+    def test_a_context_without_a_teamspace_stops_the_run(self):
+        user_context = MagicMock()
+        with (
+            patch("src.services.execution.run_tenant.UserContext", user_context),
+            pytest.raises(RunTenantError, match="names no teamspace"),
+        ):
+            flow_child_run.adopt_group_context(
+                MagicMock(primary_group_id=None), {}, MagicMock()
+            )
+        user_context.set_group_context.assert_not_called()
 
 
 class TestConfigureMlflow:

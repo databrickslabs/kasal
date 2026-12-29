@@ -10,6 +10,13 @@ from src.utils.databricks_auth import _databricks_auth, get_auth_context
 from .support import AuthContextCase
 
 
+def _store_without_pat() -> MagicMock:
+    """An auth store whose teamspace has no stored PAT."""
+    store = MagicMock()
+    store.pat_for_group = AsyncMock(return_value=None)
+    return store
+
+
 class TestGetAuthContextObo(AuthContextCase):
     """get_auth_context: its entry checks and the OBO step."""
 
@@ -69,7 +76,7 @@ class TestGetAuthContextObo(AuthContextCase):
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     return_value=mock_client,
                 ),
             ):
@@ -96,7 +103,7 @@ class TestGetAuthContextObo(AuthContextCase):
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     return_value=mock_client,
                 ),
             ):
@@ -124,7 +131,7 @@ class TestGetAuthContextObo(AuthContextCase):
                     return_value=True,
                 ),
                 patch(
-                    "src.utils.databricks_auth.WorkspaceClient",
+                    "src.utils.obo_validation.WorkspaceClient",
                     side_effect=Exception("obo fail"),
                 ),
                 patch("src.services.settings.api_keys.ApiKeysService"),
@@ -277,23 +284,18 @@ class TestGetAuthContextSpnAndEnv(AuthContextCase):
                     new_callable=AsyncMock,
                     return_value=True,
                 ),
-                patch("src.db.database_router.get_smart_db_session") as mock_sf,
+                patch(
+                    "src.utils.stored_pat.auth_store", return_value=_store_without_pat()
+                ),
                 patch("src.utils.user_context.UserContext") as mock_uc,
                 patch.dict(
                     os.environ, {"DATABRICKS_TOKEN": "env_pat_token"}, clear=False
                 ),
             ):
-                mock_session = AsyncMock()
-                mock_sf.return_value.__aenter__ = AsyncMock(return_value=mock_session)
-                mock_sf.return_value.__aexit__ = AsyncMock(return_value=False)
-                mock_svc = AsyncMock()
-                mock_svc.find_by_name = AsyncMock(return_value=None)
-                with patch(
-                    "src.services.settings.api_keys.ApiKeysService",
-                    return_value=mock_svc,
-                ):
-                    mock_uc.get_group_context.return_value = MagicMock(group_id="g1")
-                    result = await get_auth_context()
+                mock_uc.get_group_context.return_value = MagicMock(
+                    group_id="g1", primary_group_id="g1"
+                )
+                result = await get_auth_context()
             assert result is not None
             assert result.token == "env_pat_token"
             assert result.auth_method == "pat"
@@ -319,21 +321,16 @@ class TestGetAuthContextSpnAndEnv(AuthContextCase):
                     new_callable=AsyncMock,
                     return_value=True,
                 ),
-                patch("src.db.database_router.get_smart_db_session") as mock_sf,
+                patch(
+                    "src.utils.stored_pat.auth_store", return_value=_store_without_pat()
+                ),
                 patch("src.utils.user_context.UserContext") as mock_uc,
                 patch.dict(os.environ, env_clean, clear=True),
             ):
-                mock_session = AsyncMock()
-                mock_sf.return_value.__aenter__ = AsyncMock(return_value=mock_session)
-                mock_sf.return_value.__aexit__ = AsyncMock(return_value=False)
-                mock_svc = AsyncMock()
-                mock_svc.find_by_name = AsyncMock(return_value=None)
-                with patch(
-                    "src.services.settings.api_keys.ApiKeysService",
-                    return_value=mock_svc,
-                ):
-                    mock_uc.get_group_context.return_value = MagicMock(group_id="g1")
-                    result = await get_auth_context()
+                mock_uc.get_group_context.return_value = MagicMock(
+                    group_id="g1", primary_group_id="g1"
+                )
+                result = await get_auth_context()
             assert result is not None
             assert result.token == "api_key_tok"
             assert result.auth_method == "pat"
@@ -355,7 +352,9 @@ class TestGetAuthContextSpnAndEnv(AuthContextCase):
                     new_callable=AsyncMock,
                     return_value=True,
                 ),
-                patch("src.db.database_router.get_smart_db_session") as mock_sf,
+                patch(
+                    "src.utils.stored_pat.auth_store", return_value=_store_without_pat()
+                ),
                 patch("src.utils.user_context.UserContext") as mock_uc,
                 patch.dict(
                     os.environ,
@@ -363,17 +362,10 @@ class TestGetAuthContextSpnAndEnv(AuthContextCase):
                     clear=False,
                 ),
             ):
-                mock_session = AsyncMock()
-                mock_sf.return_value.__aenter__ = AsyncMock(return_value=mock_session)
-                mock_sf.return_value.__aexit__ = AsyncMock(return_value=False)
-                mock_svc = AsyncMock()
-                mock_svc.find_by_name = AsyncMock(return_value=None)
-                with patch(
-                    "src.services.settings.api_keys.ApiKeysService",
-                    return_value=mock_svc,
-                ):
-                    mock_uc.get_group_context.return_value = MagicMock(group_id="g1")
-                    result = await get_auth_context()
+                mock_uc.get_group_context.return_value = MagicMock(
+                    group_id="g1", primary_group_id="g1"
+                )
+                result = await get_auth_context()
             assert result.token == "tok_val"
         finally:
             self._restore(s)

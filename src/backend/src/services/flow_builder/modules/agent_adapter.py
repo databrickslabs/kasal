@@ -132,14 +132,13 @@ class AgentConfig:
                 elif getattr(agent_data, "group_id", None):
                     mcp_config["group_id"] = agent_data.group_id
 
-            # Keep UserContext in sync for any downstream consumers.
+            # Keep UserContext in sync for any downstream consumers. Fail-closed:
+            # tool and LLM auth read it, so a context that does not apply stops
+            # the agent build instead of leaving another one in place.
             if group_context:
-                try:
-                    from src.utils.user_context import UserContext
+                from src.services.execution.run_tenant import apply_run_group_context
 
-                    UserContext.set_group_context(group_context)
-                except Exception as e:
-                    logger.warning(f"Could not set group context: {e}")
+                apply_run_group_context(group_context)
 
             # Resolve tools + build the agent via the SINGLE shared orchestrator
             # (the same one the crew path uses). Flow supplies its factory + the

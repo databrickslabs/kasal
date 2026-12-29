@@ -198,19 +198,6 @@ class ExecutionLogsRepository:
         await self.session.flush()
         return cast("CursorResult[Any]", result).rowcount
 
-    async def delete_all(self) -> int:
-        """
-        Delete all execution logs using injected session.
-
-        Returns:
-            Number of deleted records
-        """
-        stmt = delete(ExecutionLog)
-        result = await self.session.execute(stmt)
-        # Don't commit here - let the service/router manage transactions
-        await self.session.flush()
-        return cast("CursorResult[Any]", result).rowcount
-
     async def delete_older_than(self, cutoff: datetime) -> int:
         """
         Delete all execution logs older than a cutoff date.

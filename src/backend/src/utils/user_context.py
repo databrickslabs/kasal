@@ -38,7 +38,12 @@ from fastapi import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from src.utils.auth_store import AuthStoreNotRegistered, Membership, auth_store
-from src.utils.request_identity import identity_from_headers
+from src.utils.request_identity import (
+    extract_user_token_from_request as extract_user_token_from_request,
+)
+from src.utils.request_identity import (
+    identity_from_headers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -550,41 +555,6 @@ class UserContext:
         _user_context.set(None)
         _group_context.set(None)
         logger.debug("User context cleared")
-
-
-def extract_user_token_from_request(request: Request) -> Optional[str]:
-    """
-    Extract user access token from HTTP request headers.
-
-    This function looks for the X-Forwarded-Access-Token header that
-    Databricks Apps uses to forward user access tokens.
-
-    Args:
-        request: FastAPI Request object
-
-    Returns:
-        User access token if found in headers, None otherwise
-    """
-    try:
-        # Check for Databricks Apps forwarded token
-        forwarded_token = request.headers.get("X-Forwarded-Access-Token")
-        if forwarded_token:
-            logger.debug("Found X-Forwarded-Access-Token header")
-            return forwarded_token
-
-        # Check for standard Authorization header as fallback
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header[7:]  # Remove 'Bearer ' prefix
-            logger.debug("Found Authorization Bearer token")
-            return token
-
-        logger.debug("No user access token found in request headers")
-        return None
-
-    except Exception as e:
-        logger.error(f"Error extracting user token from request: {e}")
-        return None
 
 
 async def extract_group_context_from_request(

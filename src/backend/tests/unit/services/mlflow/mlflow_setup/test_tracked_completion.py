@@ -96,3 +96,24 @@ class TestTrackedCompletion:
             with pytest.raises(RuntimeError, match="LLM unavailable"):
                 tracked(model="test-model", messages=[])
         assert "LiteLLM call FAILED" in logged(log, "error")
+
+    async def test_an_llm_error_naming_a_span_is_raised_after_one_call(self):
+        """The model is called once: its own error is never read as a span error."""
+        original = MagicMock(side_effect=RuntimeError("span limit exceeded upstream"))
+        tracked, _, _ = await install_tracked_completion(original)
+        with patch.dict(sys.modules, {"mlflow": span_mlflow()}):
+            with pytest.raises(RuntimeError, match="span limit"):
+                tracked(model="test-model", messages=[])
+        original.assert_called_once()
+
+    async def test_a_span_that_fails_to_close_keeps_the_one_result(self):
+        response = llm_response("kept")
+        original = MagicMock(return_value=response)
+        mlflow = span_mlflow()
+        mlflow.start_span.return_value.__exit__.side_effect = RuntimeError(
+            "export failed"
+        )
+        result, log = await self._call(original, mlflow)
+        assert result is response
+        original.assert_called_once()
+        assert "Fallback MLflow span failed" in logged(log, "warning")

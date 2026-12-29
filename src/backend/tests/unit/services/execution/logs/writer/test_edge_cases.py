@@ -137,20 +137,6 @@ class TestEdgeCases:
         assert result == 0
 
     @pytest.mark.asyncio
-    async def test_delete_all_logs_returns_zero_when_empty(self):
-        """delete_all_logs should return 0 when there are no logs."""
-        mock_session = AsyncMock()
-        with patch(
-            "src.services.execution.logs.writer.ExecutionLogsRepository"
-        ) as repo_cls:
-            mock_repo = repo_cls.return_value
-            mock_repo.delete_all = AsyncMock(return_value=0)
-            service = ExecutionLogsService(mock_session)
-
-        result = await service.delete_all_logs()
-        assert result == 0
-
-    @pytest.mark.asyncio
     async def test_get_execution_logs_by_group_execution_exists_no_group_empty_ids(
         self,
     ):

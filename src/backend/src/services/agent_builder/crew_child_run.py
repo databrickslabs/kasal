@@ -114,12 +114,14 @@ def adopt_crew_group_context(
             LABEL,
         )
         return
+    from src.services.execution.run_tenant import apply_run_group_context
     from src.services.llm.manager import set_subprocess_user_token
     from src.utils.user_context import GroupContext, UserContext
 
     log.info("%s Setting up UserContext with group_id=%s", LABEL, group_id)
     user_token = _text(crew_config.get("user_token"))
-    UserContext.set_group_context(
+    # Fail-closed: a context that does not take effect stops the run.
+    apply_run_group_context(
         GroupContext(
             current_user=getattr(group_context, "current_user", None),
             group_ids=[group_id],
@@ -135,11 +137,7 @@ def adopt_crew_group_context(
         log.info("%s UserContext set with group_id=%s and OBO token", LABEL, group_id)
     else:
         log.info("%s UserContext set with group_id=%s (no OBO token)", LABEL, group_id)
-    verify = UserContext.get_group_context()
-    if getattr(verify, "primary_group_id", None) == group_id:
-        log.info("%s UserContext verified: %s", LABEL, group_id)
-    else:
-        log.error("%s UserContext verification FAILED: got %s", LABEL, verify)
+    log.info("%s UserContext verified: %s", LABEL, group_id)
 
 
 async def prepare_and_run(run: CrewChildRun) -> object:

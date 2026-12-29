@@ -5,7 +5,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.services.execution.run_tenant import RunTenantError
 from src.services.flow_builder.backend_flow import BackendFlow
+from src.utils.user_context import GroupContext, UserContext
 
 
 class TestBackendFlowInit:
@@ -93,35 +95,34 @@ class TestInitCallbacks:
 
     def test_init_callbacks_with_group_context(self):
         bf = BackendFlow(job_id="job-1", flow_id=uuid.uuid4())
-        group_ctx = MagicMock()
+        group_ctx = GroupContext(group_ids=["g-1"])
         bf.config = {"group_context": group_ctx}
 
-        with patch("src.utils.user_context.UserContext"):
-            bf._init_callbacks()
+        bf._init_callbacks()
+        assert UserContext.get_group_context() is group_ctx
         assert "callbacks" in bf.config
         assert bf.config["callbacks"]["job_id"] == "job-1"
 
     def test_init_callbacks_group_context_raises(self):
+        """A context that cannot be set stops the run; it is never swallowed."""
         bf = BackendFlow(job_id="job-1", flow_id=uuid.uuid4())
-        bf.config = {"group_context": MagicMock()}
+        bf.config = {"group_context": GroupContext(group_ids=["g-1"])}
 
-        # Patch the local import by patching the module import
-        import builtins
-
-        real_import = builtins.__import__
-
-        def mock_import(name, *args, **kwargs):
-            if name == "src.utils.user_context":
-                raise ImportError("no module")
-            return real_import(name, *args, **kwargs)
-
-        # Just call it directly - the group_context warning path is exercised
         with patch(
             "src.utils.user_context.UserContext.set_group_context",
-            side_effect=Exception("ctx err"),
+            side_effect=RuntimeError("ctx err"),
         ):
+            with pytest.raises(RuntimeError, match="ctx err"):
+                bf._init_callbacks()
+        assert "callbacks" not in bf.config
+
+    def test_init_callbacks_context_without_a_teamspace_stops_the_run(self):
+        bf = BackendFlow(job_id="job-1", flow_id=uuid.uuid4())
+        bf.config = {"group_context": {"key": "value"}}
+
+        with pytest.raises(RunTenantError, match="names no teamspace"):
             bf._init_callbacks()
-        assert "callbacks" in bf.config
+        assert UserContext.get_group_context() is None
 
     def test_init_callbacks_no_group_context(self):
         bf = BackendFlow(job_id="job-1", flow_id=uuid.uuid4())

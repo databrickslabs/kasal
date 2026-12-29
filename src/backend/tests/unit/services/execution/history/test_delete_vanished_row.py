@@ -39,7 +39,7 @@ async def test_delete_execution_when_row_vanished_reports_zero_counts():
     svc.history_repo.delete_execution = AsyncMock(return_value=None)
 
     with _deletion_services():
-        result = await svc.delete_execution(7)
+        result = await svc.delete_execution(7, group_ids=["group-1"])
 
     assert result is not None and result.success is True
     assert result.message == (
@@ -57,7 +57,7 @@ async def test_delete_by_job_id_when_row_vanished_reports_zero_counts():
     svc.history_repo.delete_execution_by_job_id = AsyncMock(return_value=None)
 
     with _deletion_services():
-        result = await svc.delete_execution_by_job_id("job-gone")
+        result = await svc.delete_execution_by_job_id("job-gone", group_ids=["group-1"])
 
     assert result is not None and result.success is True
     assert result.message == (

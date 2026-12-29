@@ -173,38 +173,18 @@ class TestDeleteAllExecutions:
         assert result["flow_state_count"] == 1
 
     @pytest.mark.asyncio
-    async def test_delete_all_without_group_filter(self, repository, mock_session):
-        """Test deleting all executions (admin access)."""
-        mock_task_delete_result = MagicMock(rowcount=10)
-        mock_error_delete_result = MagicMock(rowcount=5)
-        mock_count_result = MagicMock()
-        mock_count_result.scalar.return_value = 5
-        mock_run_delete_result = MagicMock(rowcount=5)
+    @pytest.mark.parametrize("group_ids", [[], None], ids=["empty-list", "none"])
+    async def test_no_groups_is_refused_and_deletes_nothing(
+        self, repository, mock_session, group_ids
+    ):
+        """An empty scope must not become "every tenant": nothing is executed."""
+        mock_session.execute = AsyncMock()
 
-        # The admin (no-group) path issues 7 executes in order: delete
-        # TaskStatus, delete ErrorTrace, delete ExecutionTrace, delete
-        # LLMUsageBilling, count ExecutionHistory, delete ExecutionHistory, then
-        # delete every FlowState row — with no executions left, all flow state
-        # is orphaned, so this one is unfiltered.
-        # FK children are cleared before the run rows; run_count comes from the
-        # count select, not the delete rowcount.
-        mock_session.execute = AsyncMock(
-            side_effect=[
-                mock_task_delete_result,
-                mock_error_delete_result,
-                MagicMock(),  # delete ExecutionTrace
-                MagicMock(),  # delete LLMUsageBilling
-                mock_count_result,
-                mock_run_delete_result,  # delete ExecutionHistory
-                MagicMock(rowcount=4),  # delete all FlowState
-            ]
-        )
+        with pytest.raises(ValueError, match="at least one group"):
+            await repository.delete_all_executions(group_ids)
 
-        result = await repository.delete_all_executions()
-
-        assert result["run_count"] == 5
-        assert result["task_status_count"] == 10
-        assert result["flow_state_count"] == 4
+        mock_session.execute.assert_not_awaited()
+        mock_session.flush.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_delete_all_empty_result(self, repository, mock_session):

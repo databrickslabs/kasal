@@ -5,6 +5,7 @@ import pytest
 
 from src.repositories.flow_repository import FlowRepository
 from src.services.flow_builder.backend_flow import BackendFlow
+from src.utils.user_context import GroupContext
 
 
 @pytest.fixture(autouse=True)
@@ -315,9 +316,8 @@ class TestBackendFlow:
     def test_init_callbacks(self):
         """Test _init_callbacks method."""
         flow = BackendFlow(job_id="test-job")
-        flow._config = {"group_context": {"key": "value"}}
+        flow._config = {"group_context": GroupContext(group_ids=["g-1"])}
 
-        # Mock UserContext to prevent import errors
         with patch("src.services.flow_builder.backend_flow.logger"):
             flow._init_callbacks()
 

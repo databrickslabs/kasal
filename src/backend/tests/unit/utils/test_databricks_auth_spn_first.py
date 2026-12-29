@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.utils import databricks_auth as m
+from src.utils import obo_validation
 from src.utils.databricks_auth import (
     DatabricksAuth,
     _databricks_auth,
@@ -144,7 +145,7 @@ class TestSpnBeforePat:
             _patched_load_config(),
             patch.object(m, "_database_pat", database_pat),
             patch.object(m, "service_principal_token", service_token),
-            patch.object(m, "WorkspaceClient", return_value=_mock_user_client()),
+            patch.object(obo_validation, "WorkspaceClient", return_value=_mock_user_client()),
         ):
             ctx = await get_auth_context(user_token="user-obo-token", group_id="grp-1")
 

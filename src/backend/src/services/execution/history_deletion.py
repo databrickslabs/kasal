@@ -12,7 +12,7 @@ back into the execution package.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,25 +40,19 @@ def _forget_run(job_id: str) -> None:
         logger.info("Removed execution %s from KasalExecutionService memory", job_id)
 
 
-def _forget_runs(job_ids: Optional[Sequence[str]]) -> int:
-    """Drop these runs (every run with None) from both registries; how many went."""
+def _forget_runs(job_ids: Sequence[str]) -> int:
+    """Drop these runs from both registries; how many went."""
     from src.services.execution.kasal_service import executions as crewai_executions
     from src.services.execution.run_records import RunRecordService
 
-    if job_ids is None:
-        registry_count = len(RunRecordService.executions)
-        crew_count = len(crewai_executions)
-        RunRecordService.executions.clear()
-        crewai_executions.clear()
-    else:
-        registry_count = crew_count = 0
-        for job_id in job_ids:
-            if job_id in RunRecordService.executions:
-                del RunRecordService.executions[job_id]
-                registry_count += 1
-            if job_id in crewai_executions:
-                del crewai_executions[job_id]
-                crew_count += 1
+    registry_count = crew_count = 0
+    for job_id in job_ids:
+        if job_id in RunRecordService.executions:
+            del RunRecordService.executions[job_id]
+            registry_count += 1
+        if job_id in crewai_executions:
+            del crewai_executions[job_id]
+            crew_count += 1
     logger.info("Cleared %d in-memory executions from ExecutionService", registry_count)
     logger.info(
         "Cleared %d in-memory executions from KasalExecutionService", crew_count
@@ -119,30 +113,33 @@ class ExecutionDeletionMixin:
             [job_id],
         )
 
-    async def delete_all_executions(
-        self, group_ids: Optional[List[str]] = None
-    ) -> DeleteResponse:
+    async def delete_all_executions(self, group_ids: Sequence[str]) -> DeleteResponse:
         """
-        Delete all executions and their associated data for specified groups.
+        Delete every run of these teamspaces and the data that hangs off it.
 
         Args:
-            group_ids: List of group IDs to filter deletions. If provided, only
-                      executions belonging to these groups will be deleted.
-                      This ensures tenant isolation - users can only delete
-                      executions from their own groups.
+            group_ids: The teamspaces whose runs go. Required and non-empty:
+                there is no "every teamspace" form, so a caller whose scope came
+                out empty cannot wipe every tenant's history.
 
         Returns:
             DeleteResponse with information about the deleted data
+
+        Raises:
+            ValueError: ``group_ids`` is empty; nothing is deleted.
         """
         from src.services.execution.logs.writer import ExecutionLogsService
         from src.services.recipes.recipes import WorkflowRecipeService
         from src.services.trace import ExecutionTraceService
 
-        scope = f" for groups {group_ids}" if group_ids else " (all groups)"
+        if not group_ids:
+            raise ValueError("Deleting run history needs at least one teamspace")
+        groups = list(group_ids)
         logger.info(
-            "Attempting to delete all executions and their associated data%s", scope
+            "Attempting to delete all executions and their associated data "
+            "for groups %s",
+            groups,
         )
-        job_ids: Optional[List[str]] = None
         try:
             trace_service = ExecutionTraceService(self.session)
             logs_service = ExecutionLogsService(self.session)
@@ -153,33 +150,29 @@ class ExecutionDeletionMixin:
             # history. Done BEFORE the no-executions early return below, so a
             # library left behind by an earlier delete can still be cleared.
             recipe_counts = await WorkflowRecipeService(self.session).delete_for_groups(
-                group_ids or None
+                groups
             )
-            if group_ids:
-                job_ids = await self.history_repo.get_job_ids_for_groups(group_ids)
-                if not job_ids:
-                    # The request session commits on the way out, so the recipe
-                    # deletion above still lands.
-                    return DeleteResponse(
-                        success=True,
-                        message=(
-                            "No executions found for the specified groups. "
-                            f"Deleted {recipe_counts['recipe_count']} recipes and "
-                            f"{recipe_counts['trial_count']} recipe trials."
-                        ),
-                    )
-                trace_count, log_count = await _delete_job_rows(
-                    trace_service, logs_service, job_ids
+            job_ids = await self.history_repo.get_job_ids_for_groups(groups)
+            if not job_ids:
+                # The request session commits on the way out, so the recipe
+                # deletion above still lands.
+                return DeleteResponse(
+                    success=True,
+                    message=(
+                        "No executions found for the specified groups. "
+                        f"Deleted {recipe_counts['recipe_count']} recipes and "
+                        f"{recipe_counts['trial_count']} recipe trials."
+                    ),
                 )
-            else:
-                trace_count = await trace_service.repository.delete_all()
-                log_count = await logs_service.delete_all_logs()
-            result = await self.history_repo.delete_all_executions(group_ids=group_ids)
+            trace_count, log_count = await _delete_job_rows(
+                trace_service, logs_service, job_ids
+            )
+            result = await self.history_repo.delete_all_executions(group_ids=groups)
         except SQLAlchemyError:
             logger.exception("Database error deleting all executions")
             raise
 
-        # A group-filtered delete clears only the runs it deleted.
+        # Only the runs this delete removed leave the in-memory registries.
         forgotten = _forget_runs(job_ids)
         return DeleteResponse(
             success=True,
@@ -192,7 +185,7 @@ class ExecutionDeletionMixin:
         )
 
     async def delete_execution(
-        self, execution_id: int, group_ids: Optional[List[str]] = None
+        self, execution_id: int, group_ids: Optional[Sequence[str]]
     ) -> Optional[DeleteResponse]:
         """
         Delete a specific execution and its associated data.
@@ -202,7 +195,9 @@ class ExecutionDeletionMixin:
             group_ids: List of group IDs for tenant filtering. The execution is
                 only deleted if it belongs to one of these groups; otherwise the
                 lookup returns None and the caller gets a 404 (cross-tenant
-                deletes are denied).
+                deletes are denied). Required: with no groups no run is
+                visible, so nothing is deleted (an empty list must not widen
+                the lookup to every teamspace).
 
         Returns:
             DeleteResponse with information about the deleted data
@@ -210,10 +205,12 @@ class ExecutionDeletionMixin:
         logger.info(
             "Attempting to delete execution %s and its associated data", execution_id
         )
+        if not group_ids:
+            return None
         try:
             # Group-scoped: None when the run is not in the caller's groups.
             run = await self.history_repo.get_execution_by_id(
-                execution_id, group_ids=group_ids
+                execution_id, group_ids=list(group_ids)
             )
             if not run:
                 return None
@@ -228,7 +225,7 @@ class ExecutionDeletionMixin:
         return _run_deleted(execution_id, job_id, removed, trace_count, log_count)
 
     async def delete_execution_by_job_id(
-        self, job_id: str, group_ids: Optional[List[str]] = None
+        self, job_id: str, group_ids: Optional[Sequence[str]]
     ) -> Optional[DeleteResponse]:
         """
         Delete a specific execution and its associated data by job_id (UUID).
@@ -238,7 +235,9 @@ class ExecutionDeletionMixin:
             group_ids: List of group IDs for tenant filtering. The execution is
                 only deleted if it belongs to one of these groups; otherwise the
                 lookup returns None and the caller gets a 404 (cross-tenant
-                deletes are denied).
+                deletes are denied). Required: with no groups no run is
+                visible, so nothing is deleted (an empty list must not widen
+                the lookup to every teamspace).
 
         Returns:
             DeleteResponse with information about the deleted data
@@ -247,10 +246,12 @@ class ExecutionDeletionMixin:
             "Attempting to delete execution with job_id %s and its associated data",
             job_id,
         )
+        if not group_ids:
+            return None
         try:
             # Group-scoped: None when the run is not in the caller's groups.
             run = await self.history_repo.get_execution_by_job_id(
-                job_id, group_ids=group_ids
+                job_id, group_ids=list(group_ids)
             )
             if not run:
                 return None

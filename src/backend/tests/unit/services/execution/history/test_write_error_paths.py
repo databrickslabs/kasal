@@ -12,7 +12,7 @@ from .support import make_run, make_service, patch_deletion_services
 async def test_delete_execution_not_found():
     svc = make_service()
     svc.history_repo.get_execution_by_id = AsyncMock(return_value=None)
-    result = await svc.delete_execution(999)
+    result = await svc.delete_execution(999, group_ids=["group-1"])
     assert result is None
 
 
@@ -40,7 +40,7 @@ async def test_delete_execution_success():
     ExecutionService.executions.pop("job-123", None)
 
     with patch_deletion_services(mock_trace_svc, mock_logs_svc):
-        result = await svc.delete_execution(1)
+        result = await svc.delete_execution(1, group_ids=["group-1"])
 
     assert result is not None
     assert result.success is True
@@ -69,11 +69,15 @@ async def test_delete_execution_with_job_in_memory():
     crewai_mod.executions["job-mem"] = {"status": "RUNNING"}
 
     with patch_deletion_services(mock_trace_svc, mock_logs_svc):
-        result = await svc.delete_execution(1)
+        result = await svc.delete_execution(1, group_ids=["group-1"])
 
     assert result.success is True
     assert "job-mem" not in ExecutionService.executions
     assert "job-mem" not in crewai_mod.executions
+    # The patched services did the work, not the real ones over a mock session.
+    mock_trace_repo.delete_by_job_id.assert_awaited_once_with("job-mem")
+    mock_logs_svc.delete_by_execution_id.assert_awaited_once_with("job-mem")
+    assert "1 traces, and 2 logs" in result.message
 
 
 @pytest.mark.asyncio
@@ -81,14 +85,14 @@ async def test_delete_execution_db_error():
     svc = make_service()
     svc.history_repo.get_execution_by_id = AsyncMock(side_effect=SQLAlchemyError("err"))
     with pytest.raises(SQLAlchemyError):
-        await svc.delete_execution(1)
+        await svc.delete_execution(1, group_ids=["group-1"])
 
 
 @pytest.mark.asyncio
 async def test_delete_execution_by_job_id_not_found():
     svc = make_service()
     svc.history_repo.get_execution_by_job_id = AsyncMock(return_value=None)
-    result = await svc.delete_execution_by_job_id("no-such-job")
+    result = await svc.delete_execution_by_job_id("no-such-job", group_ids=["group-1"])
     assert result is None
 
 
@@ -115,7 +119,7 @@ async def test_delete_execution_by_job_id_success():
     ExecutionService.executions.pop("job-xyz", None)
 
     with patch_deletion_services(mock_trace_svc, mock_logs_svc):
-        result = await svc.delete_execution_by_job_id("job-xyz")
+        result = await svc.delete_execution_by_job_id("job-xyz", group_ids=["group-1"])
 
     assert result is not None
     assert result.success is True
@@ -144,7 +148,7 @@ async def test_delete_execution_by_job_id_with_memory_cleanup():
     crewai_mod.executions["job-abc"] = {"status": "RUNNING"}
 
     with patch_deletion_services(mock_trace_svc, mock_logs_svc):
-        result = await svc.delete_execution_by_job_id("job-abc")
+        result = await svc.delete_execution_by_job_id("job-abc", group_ids=["group-1"])
 
     assert result.success is True
     assert "job-abc" not in ExecutionService.executions
@@ -152,34 +156,32 @@ async def test_delete_execution_by_job_id_with_memory_cleanup():
 
 
 @pytest.mark.asyncio
-async def test_delete_all_executions_no_group():
+async def test_delete_all_executions_no_group_is_refused():
+    """No teamspace: refused before anything is deleted or forgotten."""
     import src.services.execution.kasal_service as crewai_mod
     from src.services.execution.service import ExecutionService
 
     session = AsyncMock()
     svc = make_service(session=session)
-
-    mock_trace_repo = AsyncMock()
-    mock_trace_repo.delete_all = AsyncMock(return_value=5)
     mock_trace_svc = MagicMock()
-    mock_trace_svc.repository = mock_trace_repo
-
+    mock_trace_svc.repository = AsyncMock()
     mock_logs_svc = AsyncMock()
-    mock_logs_svc.delete_all_logs = AsyncMock(return_value=10)
-    mock_logs_svc.delete_by_execution_id = AsyncMock(return_value=0)
-
-    svc.history_repo.delete_all_executions = AsyncMock(
-        return_value={"run_count": 3, "task_status_count": 0, "error_trace_count": 0}
-    )
 
     ExecutionService.executions["test-no-group"] = {}
     crewai_mod.executions["test-no-group-2"] = {}
+    try:
+        with patch_deletion_services(mock_trace_svc, mock_logs_svc):
+            with pytest.raises(ValueError, match="at least one teamspace"):
+                await svc.delete_all_executions(group_ids=[])
 
-    with patch_deletion_services(mock_trace_svc, mock_logs_svc):
-        result = await svc.delete_all_executions(group_ids=None)
-
-    assert result.success is True
-    assert "test-no-group" not in ExecutionService.executions
+        assert "test-no-group" in ExecutionService.executions
+        assert "test-no-group-2" in crewai_mod.executions
+        session.execute.assert_not_awaited()
+        svc.history_repo.delete_all_executions.assert_not_awaited()
+        mock_logs_svc.delete_by_execution_id.assert_not_awaited()
+    finally:
+        ExecutionService.executions.pop("test-no-group", None)
+        crewai_mod.executions.pop("test-no-group-2", None)
 
 
 @pytest.mark.asyncio
@@ -233,6 +235,11 @@ async def test_delete_all_executions_with_group_and_jobs():
     assert result.success is True
     assert "job-g1" not in ExecutionService.executions
     assert "job-g2" not in crewai_mod.executions
+    assert [c.args for c in mock_trace_repo.delete_by_job_id.await_args_list] == [
+        ("job-g1",),
+        ("job-g2",),
+    ]
+    assert "4 logs, 2 traces" in result.message
 
 
 @pytest.mark.asyncio

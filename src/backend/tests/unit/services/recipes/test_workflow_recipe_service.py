@@ -573,22 +573,27 @@ class TestDeletion:
             )
 
     @pytest.mark.asyncio
-    async def test_omitting_groups_clears_every_workspace(self):
-        """The admin arm of run deletion passes no groups at all."""
+    async def test_no_scope_never_clears_every_workspace(self):
+        """There is no unscoped arm: a missing scope deletes nothing.
+
+        Run deletion used to pass ``group_ids or None``, which turned an empty
+        scope into "every workspace's library".
+        """
         factory = await self._factory()
         async with factory() as session:
             session.add(self._recipe("g1"))
             session.add(self._recipe("g2", intent="summarise news", job_id="job-2"))
+            session.add(self._trial("g1"))
             await session.commit()
 
         async with factory() as session:
-            counts = await WorkflowRecipeService(session).delete_for_groups()
+            counts = await WorkflowRecipeService(session).delete_for_groups(None)
             await session.commit()
-        assert counts["recipe_count"] == 2
+        assert counts == {"recipe_count": 0, "trial_count": 0}
 
         async with factory() as session:
             repo = WorkflowRecipeRepository(session)
-            assert await repo.list_by_group(["g1", "g2"]) == []
+            assert len(await repo.list_by_group(["g1", "g2"])) == 2
 
 
 class TestGuardrailRejectedRunsAreNotMined:

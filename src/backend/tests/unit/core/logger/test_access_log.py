@@ -3,11 +3,42 @@
 import logging
 import tempfile
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.core.logger import LoggerManager
+from src.core.uvicorn_access_log import APIRequestFilter, configure_uvicorn_logging
 
 from .support import LoggerManagerCase
+
+#: The exact call uvicorn 0.40 makes for every response
+#: (``protocols/http/h11_impl.py`` and ``httptools_impl.py``).
+UVICORN_ACCESS_FORMAT = '%s - "%s %s HTTP/%s" %d'
+
+
+@pytest.fixture
+def uvicorn_access_logger():
+    """``uvicorn.access`` at INFO, as uvicorn's LOGGING_CONFIG leaves it.
+
+    Restores the logger afterwards, since configuring routing replaces its
+    handlers process-wide.
+    """
+    logger = logging.getLogger("uvicorn.access")
+    saved = (logger.level, list(logger.handlers), logger.propagate)
+    logger.setLevel(logging.INFO)
+    yield logger
+    logger.setLevel(saved[0])
+    logger.handlers = saved[1]
+    logger.propagate = saved[2]
+
+
+def log_like_uvicorn(path: str, status: int = 200) -> None:
+    """Emit one access record on ``uvicorn.access`` the way uvicorn 0.40 does."""
+    logging.getLogger("uvicorn.access").info(
+        UVICORN_ACCESS_FORMAT, "127.0.0.1:52000", "GET", path, "1.1", status
+    )
 
 
 class TestAccessLogRouting(LoggerManagerCase):
@@ -61,255 +92,57 @@ class TestAccessLogRouting(LoggerManagerCase):
             # Verify addHandler was called on uvicorn.access logger (called multiple times for different handlers)
             assert mock_uvicorn_access_logger.addHandler.call_count >= 1
 
-    def test_access_log_filter_api_request(self):
-        """Test access log filter routes API requests correctly."""
+    @pytest.mark.parametrize(
+        ("path", "routed_to"),
+        [
+            ("/api/health", "api"),
+            ("/api/v1/executions?limit=5", "api"),
+            ("/", "access"),
+        ],
+    )
+    @pytest.mark.usefixtures("uvicorn_access_logger")
+    def test_a_uvicorn_request_line_reaches_its_log(self, path, routed_to):
+        """The request line uvicorn logs is written to the API or the access log."""
+        api_logger, access_logger = MagicMock(), MagicMock()
+        configure_uvicorn_logging(api_logger, access_logger)
+
+        log_like_uvicorn(path)
+
+        line = f'127.0.0.1:52000 - "GET {path} HTTP/1.1" 200'
+        routed, other = (
+            (api_logger, access_logger)
+            if routed_to == "api"
+            else (access_logger, api_logger)
+        )
+        routed.info.assert_called_once_with(line)
+        other.info.assert_not_called()
+
+    def test_a_record_that_is_not_a_request_line_is_dropped(self):
+        """Anything else on uvicorn.access goes nowhere, as before."""
+        api_logger, access_logger = MagicMock(), MagicMock()
+        record = logging.LogRecord(
+            "uvicorn.access", logging.INFO, "", 0, "not a request", (), None
+        )
+
+        result = APIRequestFilter(api_logger, access_logger).filter_and_log(record)
+
+        assert result is False
+        api_logger.info.assert_not_called()
+        access_logger.info.assert_not_called()
+
+    @pytest.mark.usefixtures("uvicorn_access_logger")
+    def test_request_lines_are_written_to_the_log_files(self):
+        """End to end: uvicorn's call lands in api.log and access.log, not stdout."""
         with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
+            manager = LoggerManager.get_instance(temp_dir)
 
-            # Create a mock log record for API request
-            import logging
+            log_like_uvicorn("/api/flows")
+            log_like_uvicorn("/assets/index.js", 304)
+            for handler in manager.api.handlers + manager.access.handlers:
+                handler.flush()
 
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            record.request_line = "GET /api/health HTTP/1.1"
-
-            # Access the uvicorn filter handler
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-            if uvicorn_access_logger.handlers:
-                filter_handler = uvicorn_access_logger.handlers[0]
-                if hasattr(filter_handler, "filter_and_log"):
-                    # Act
-                    result = filter_handler.filter_and_log(record)
-
-                    # Assert - should return False to filter out console logging
-                    assert result is False
-
-    def test_access_log_filter_non_api_request(self):
-        """Test access log filter routes non-API requests correctly."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create a mock log record for non-API request
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            record.request_line = "GET /health HTTP/1.1"
-
-            # Access the uvicorn filter handler
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-            if uvicorn_access_logger.handlers:
-                filter_handler = uvicorn_access_logger.handlers[0]
-                if hasattr(filter_handler, "filter_and_log"):
-                    # Act
-                    result = filter_handler.filter_and_log(record)
-
-                    # Assert - should return False to filter out console logging
-                    assert result is False
-
-    def test_access_log_filter_empty_request(self):
-        """Test access log filter handles empty request lines."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create a mock log record with empty request line
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            record.request_line = "-"
-
-            # Access the uvicorn filter handler
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-            if uvicorn_access_logger.handlers:
-                filter_handler = uvicorn_access_logger.handlers[0]
-                if hasattr(filter_handler, "filter_and_log"):
-                    # Act
-                    result = filter_handler.filter_and_log(record)
-
-                    # Assert - should return False (filtered out)
-                    assert result is False
-
-    def test_access_log_filter_exception_handling(self):
-        """Test access log filter handles exceptions gracefully."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create a mock log record without required attributes to cause an exception
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            # Don't set client_addr, status_code, or request_line to trigger exception
-
-            # Access the uvicorn filter handler
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-            if uvicorn_access_logger.handlers:
-                filter_handler = uvicorn_access_logger.handlers[0]
-                if hasattr(filter_handler, "filter_and_log"):
-                    # Act - should not raise exception
-                    result = filter_handler.filter_and_log(record)
-
-                    # Assert - should return False even with exception
-                    assert result is False
-
-    def test_api_request_filter_missing_request_line_coverage(self):
-        """Test APIRequestFilter when request_line is missing to cover lines 295, 302, 309, 316, 323, 330."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create a mock log record with missing request_line attribute
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            # Don't set request_line attribute
-
-            # Find the filter
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-            filter_handler = None
-            for handler in uvicorn_access_logger.handlers:
-                if hasattr(handler, "filter_func"):
-                    filter_handler = handler
-                    break
-
-            if filter_handler:
-                # Act - should handle missing request_line gracefully
-                result = filter_handler.filter_func(record)
-
-                # Assert - should return False (filtered out)
-                assert result is False
-
-    def test_api_request_filter_api_request_routing(self):
-        """Test APIRequestFilter routes API requests correctly."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create mock loggers
-            MagicMock()
-            MagicMock()
-
-            # Create the filter directly
-            # We need to access the inner class, but it's defined within a method
-            # So we'll test through the uvicorn access logger setup
-
-            # Create a mock log record for API request
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            record.request_line = "GET /api/health HTTP/1.1"
-
-            # Get the uvicorn access logger and find the filter
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-
-            # Look for our custom handler with filter_and_log method
-            filter_handler = None
-            for handler in uvicorn_access_logger.handlers:
-                if hasattr(handler, "filter_func"):
-                    filter_handler = handler
-                    break
-
-            if filter_handler:
-                # Act
-                result = filter_handler.filter_func(record)
-
-                # Assert - should return False (filtered out)
-                assert result is False
-
-    def test_uvicorn_access_handler_filter_and_log(self):
-        """Test UvicornAccessHandler emit method."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Arrange
-            LoggerManager.get_instance(temp_dir)
-
-            # Create a mock log record
-            import logging
-
-            record = logging.LogRecord(
-                name="uvicorn.access",
-                level=logging.INFO,
-                pathname="",
-                lineno=0,
-                msg="",
-                args=(),
-                exc_info=None,
-            )
-            record.client_addr = "127.0.0.1"
-            record.status_code = "200"
-            record.request_line = "GET /api/test HTTP/1.1"
-
-            # Get the uvicorn access logger
-            uvicorn_access_logger = logging.getLogger("uvicorn.access")
-
-            # Look for our custom UvicornAccessHandler
-            uvicorn_handler = None
-            for handler in uvicorn_access_logger.handlers:
-                if hasattr(handler, "filter_func"):
-                    uvicorn_handler = handler
-                    break
-
-            if uvicorn_handler:
-                # Act - emit should not raise any exceptions
-                uvicorn_handler.emit(record)
-
-                # Assert - main test is that no exception was raised
-                assert True
+            api_log = (Path(temp_dir) / "api.log").read_text()
+            access_log = (Path(temp_dir) / "access.log").read_text()
+            assert '"GET /api/flows HTTP/1.1" 200' in api_log
+            assert '"GET /assets/index.js HTTP/1.1" 304' in access_log
+            assert "/assets/index.js" not in api_log

@@ -1,5 +1,1 @@
-{
-  "src/backend/src/services/mlflow/mlflow_setup.py": 1367,
-  "src/backend/src/utils/databricks_auth.py": 1148,
-  "src/frontend/src/features/executions/trace/lib/traceEventProcessors.ts": 902
-}
+{}

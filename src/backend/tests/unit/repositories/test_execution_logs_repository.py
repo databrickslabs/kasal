@@ -391,26 +391,6 @@ class TestDeleteByExecutionId:
 
 
 # ===========================================================================
-# TestDeleteAll
-# ===========================================================================
-
-
-class TestDeleteAll:
-    @pytest.mark.asyncio
-    async def test_delete_all_returns_rowcount(self, repo, mock_session):
-        mock_session.execute.return_value = MockResult(rowcount=100)
-        result = await repo.delete_all()
-        assert result == 100
-        mock_session.flush.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_delete_all_empty_table(self, repo, mock_session):
-        mock_session.execute.return_value = MockResult(rowcount=0)
-        result = await repo.delete_all()
-        assert result == 0
-
-
-# ===========================================================================
 # TestCountByExecutionId
 # ===========================================================================
 
@@ -479,9 +459,8 @@ class TestSessionInjection:
         await repo.get_by_id(1)
         await repo.count_by_execution_id("exec-1")
         await repo.delete_by_execution_id("exec-1")
-        await repo.delete_all()
 
-        assert mock_session.execute.await_count == 5
+        assert mock_session.execute.await_count == 4
 
 
 # ===========================================================================

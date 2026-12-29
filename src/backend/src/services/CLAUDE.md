@@ -284,7 +284,7 @@ A provider is **not a new layer**. It is still service → repository → sessio
 just does the wiring a FastAPI DI provider would have done. Do not put logic in one.
 
 Use the session directly (not a provider) when the block needs the SAME session for
-a second repository — `mlflow_setup` reads `MLflowRepository` alongside the config,
+a second repository — `mlflow/trace_target` reads `MLflowRepository` alongside the config,
 and both must see one transaction.
 
 ### Why the raw factory is almost always wrong

@@ -20,6 +20,7 @@ from src.core.logger import (
 from src.repositories.flow_repository import (
     FlowRepository,
 )
+from src.services.execution.run_tenant import apply_run_group_context
 from src.services.flow_builder.backend_flow_steps import (
     flow_result_value,
     log_method_outputs,
@@ -229,24 +230,24 @@ class BackendFlow:
             logger.error(f"Error loading flow data: {e}", exc_info=True)
             raise
 
+    def _apply_group_context(self, where: str) -> None:
+        """Make the run's teamspace context the ambient one, fail-closed.
+
+        LLM and PAT authentication read it, so a context that does not apply
+        stops the run (``RunTenantError``) instead of letting it carry on under
+        whatever context the interpreter already held.
+        """
+        group_context = self._config.get("group_context")
+        if group_context:
+            group_id = apply_run_group_context(group_context)
+            logger.info("Set group context for %s: %s", where, group_id)
+
     async def flow(self) -> CrewAIFlow:
         """Creates and returns a CrewAI Flow instance based on the loaded flow configuration"""
         logger.info("Creating the flow")
 
         # CRITICAL: Set group context for multi-tenant isolation before ANY LLM calls
-        # CRITICAL: Set group context for multi-tenant isolation before ANY LLM calls
-        group_context = self._config.get("group_context")
-        if group_context:
-            try:
-                from src.utils.user_context import UserContext
-
-                UserContext.set_group_context(group_context)
-                logger.info(
-                    "Set group context for flow execution: %s",
-                    getattr(group_context, "primary_group_id", "unknown"),
-                )
-            except Exception as e:
-                logger.warning("Could not set group context: %s", e)
+        self._apply_group_context("flow execution")
 
         if not self._flow_data:
             # An unsaved flow runs from its config; a saved one loads from the database.
@@ -307,16 +308,7 @@ class BackendFlow:
         2. Synchronous step_callback and task_callback set on each Crew instance
         """
         # Set group context in UserContext for multi-tenant isolation
-        # Set group context in UserContext for multi-tenant isolation
-        group_context = self._config.get("group_context")
-        if group_context:
-            try:
-                from src.utils.user_context import UserContext
-
-                UserContext.set_group_context(group_context)
-                logger.info("Set group context for flow execution callbacks")
-            except Exception as e:
-                logger.warning("Could not set group context in _init_callbacks: %s", e)
+        self._apply_group_context("flow execution callbacks")
 
         # For flows, we only need minimal callback setup with job_id and flow_id
         # The actual logging/tracing is handled by:
@@ -353,6 +345,22 @@ class BackendFlow:
         """What this run passes into flow state (see ``flow_run_inputs``)."""
         return kickoff_inputs(self._config, getattr(self, "_flow_data", None))
 
+    async def _prepare_turn(
+        self, engine_flow: CrewAIFlow
+    ) -> tuple[dict[str, object], Optional[str]]:
+        """This turn's kickoff inputs, and its answer when state already has one.
+
+        Planning decides the turn's outcome; the inputs are what put it into
+        state as ``last_outcome``, because kickoff merges them AFTER the
+        checkpoint restore (see ``_narrow_to_outcome``). Both kickoff paths
+        start a turn here, so neither can leave the channel behind.
+        """
+        kickoff_inputs = self._kickoff_inputs()
+        state_answer = await self._plan_turn(engine_flow)
+        if self._turn_outcome:
+            kickoff_inputs["last_outcome"] = self._turn_outcome
+        return kickoff_inputs, state_answer
+
     async def _plan_turn(self, engine_flow: Any) -> Optional[str]:
         """Decide what this turn does. Returns an answer when nothing needs to run.
 
@@ -363,7 +371,7 @@ class BackendFlow:
         not find the same things.
         """
         await self._narrow_to_outcome(engine_flow)
-        return getattr(self, "_state_answer", None)
+        return self._state_answer
 
     async def _narrow_to_outcome(self, engine_flow: Any) -> None:
         """Run only what produces what THIS turn asked for.
@@ -541,9 +549,11 @@ class BackendFlow:
         kickoff_inputs: dict[str, object],
         state_answer: Optional[str],
     ) -> object:
-        """Kick the flow off with its inputs, unless state already answered the turn."""
+        """Kick the flow off with its inputs, unless state already answered the turn.
+
+        The caller closes the turn either way, so this never does.
+        """
         if state_answer is not None:
-            await self._close_turn(engine_flow, state_answer)
             return state_answer
         if kickoff_inputs:
             logger.info("Passing %s to kickoff_async", sorted(kickoff_inputs))
@@ -566,18 +576,7 @@ class BackendFlow:
         """
         logger.info("Kicking off async flow execution for job %s", self._job_id)
         # CRITICAL: Set group context for multi-tenant isolation before ANY operations
-        group_context = self._config.get("group_context")
-        if group_context:
-            try:
-                from src.utils.user_context import UserContext
-
-                UserContext.set_group_context(group_context)
-                logger.info(
-                    "Set group context for kickoff_async: %s",
-                    getattr(group_context, "primary_group_id", "unknown"),
-                )
-            except Exception as e:
-                logger.warning("Could not set group context in kickoff_async: %s", e)
+        self._apply_group_context("kickoff_async")
         try:
             await self._start_trace_writer()
             failure = await self._ensure_flow_data("kickoff_async", "[kickoff_async] ")
@@ -621,13 +620,7 @@ class BackendFlow:
             logger.info("About to call kickoff_async() on flow instance")
             # The run's inputs, plus the checkpoint id when resuming.
             # The engine loads persisted state when 'id' is present.
-            kickoff_inputs = self._kickoff_inputs()
-            state_answer = await self._plan_turn(engine_flow)
-            # Planning decides the outcome; the inputs path is what puts
-            # it into state, because that merge happens after the
-            # checkpoint restore (see _narrow_to_outcome).
-            if getattr(self, "_turn_outcome", None):
-                kickoff_inputs["last_outcome"] = self._turn_outcome
+            kickoff_inputs, state_answer = await self._prepare_turn(engine_flow)
             result = await self._run_turn(engine_flow, kickoff_inputs, state_answer)
             logger.info("kickoff_async() returned: %s", type(result))
             await self._close_turn(engine_flow, result)
@@ -668,18 +661,7 @@ class BackendFlow:
         """Execute the flow and return the result"""
         logger.info("Kicking off flow execution for job %s", self._job_id)
         # CRITICAL: Set group context for multi-tenant isolation before ANY operations
-        group_context = self._config.get("group_context")
-        if group_context:
-            try:
-                from src.utils.user_context import UserContext
-
-                UserContext.set_group_context(group_context)
-                logger.info(
-                    "Set group context for kickoff: %s",
-                    getattr(group_context, "primary_group_id", "unknown"),
-                )
-            except Exception as e:
-                logger.warning("Could not set group context in kickoff: %s", e)
+        self._apply_group_context("kickoff")
         try:
             # Continue execution even if trace writer fails
             await self._start_trace_writer()
@@ -729,8 +711,7 @@ class BackendFlow:
             # THE SECOND call site. Both branches are live — which one runs
             # depends on how the flow was loaded — so a fix applied to one
             # ships and appears not to work.
-            kickoff_inputs = self._kickoff_inputs()
-            state_answer = await self._plan_turn(engine_flow)
+            kickoff_inputs, state_answer = await self._prepare_turn(engine_flow)
             flow_result = await self._run_turn(
                 engine_flow, kickoff_inputs, state_answer
             )

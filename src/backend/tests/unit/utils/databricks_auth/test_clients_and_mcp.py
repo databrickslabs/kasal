@@ -5,7 +5,9 @@ import subprocess
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from databricks.sdk.errors import DatabricksError
 
+from src.utils.auth_store import AuthStoreNotRegistered
 from src.utils.databricks_auth import (
     _databricks_auth,
     extract_user_token_from_request,
@@ -269,7 +271,7 @@ class TestGetCurrentDatabricksUser:
     @pytest.mark.asyncio
     async def test_me_raises(self):
         mc = MagicMock()
-        mc.current_user.me.side_effect = Exception("api err")
+        mc.current_user.me.side_effect = DatabricksError("api err")
         with patch(
             "src.utils.databricks_auth.get_workspace_client",
             new_callable=AsyncMock,
@@ -279,14 +281,17 @@ class TestGetCurrentDatabricksUser:
         assert u is None and "Failed to get current user" in e
 
     @pytest.mark.asyncio
-    async def test_outer_exception(self):
-        with patch(
-            "src.utils.databricks_auth.get_workspace_client",
-            new_callable=AsyncMock,
-            side_effect=Exception("x"),
+    async def test_an_unregistered_auth_store_is_not_swallowed(self):
+        """get_workspace_client handles every other failure; this one fails closed."""
+        with (
+            patch(
+                "src.utils.databricks_auth.get_workspace_client",
+                new_callable=AsyncMock,
+                side_effect=AuthStoreNotRegistered("no store"),
+            ),
+            pytest.raises(AuthStoreNotRegistered),
         ):
-            u, e = await get_current_databricks_user()
-        assert u is None and "x" in e
+            await get_current_databricks_user()
 
 
 class TestIsScopeError:

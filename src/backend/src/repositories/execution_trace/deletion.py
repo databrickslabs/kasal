@@ -69,15 +69,6 @@ class ExecutionTraceDeletion:
         stmt = delete(ExecutionTrace).where(ExecutionTrace.job_id == job_id)
         return await self._delete_rows(stmt, f"traces for job_id {job_id}")
 
-    async def delete_all(self) -> int:
-        """
-        Delete all execution traces.
-
-        Returns:
-            Number of deleted records
-        """
-        return await self._delete_rows(delete(ExecutionTrace), "all traces")
-
     async def delete_older_than(self, cutoff: datetime) -> int:
         """
         Delete all execution traces older than a cutoff date.

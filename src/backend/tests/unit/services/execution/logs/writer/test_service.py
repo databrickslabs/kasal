@@ -297,7 +297,6 @@ class TestDeleteLogs:
         ) as repo_cls:
             self.mock_repo = repo_cls.return_value
             self.mock_repo.delete_by_execution_id = AsyncMock(return_value=5)
-            self.mock_repo.delete_all = AsyncMock(return_value=100)
             self.service = ExecutionLogsService(self.mock_session)
 
     @pytest.mark.asyncio
@@ -313,10 +312,3 @@ class TestDeleteLogs:
 
         assert result == 5
         self.mock_repo.delete_by_execution_id.assert_awaited_once_with("exec-2")
-
-    @pytest.mark.asyncio
-    async def test_delete_all_logs_delegates_to_repository(self):
-        result = await self.service.delete_all_logs()
-
-        assert result == 100
-        self.mock_repo.delete_all.assert_awaited_once()

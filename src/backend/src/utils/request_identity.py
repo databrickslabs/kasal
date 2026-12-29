@@ -200,3 +200,24 @@ class UntrustedIdentityHeadersMiddleware:
                 scope = dict(scope)
                 scope["headers"] = kept
         await self.app(scope, receive, send)
+
+
+def extract_user_token_from_request(request: object) -> Optional[str]:
+    """The caller's own access token, for OBO; None when the request carries none.
+
+    ``X-Forwarded-Access-Token`` (the Databricks Apps proxy) first, then an
+    ``Authorization: Bearer`` header. Anything without a ``headers`` mapping reads
+    as no token. ``databricks_auth`` and ``user_context`` re-export this.
+    """
+    headers = getattr(request, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    token = headers.get(FORWARDED_ACCESS_TOKEN)
+    if isinstance(token, str) and token:
+        logger.debug("Found user access token in X-Forwarded-Access-Token header")
+        return token
+    auth_header = headers.get("Authorization")
+    if isinstance(auth_header, str) and auth_header.startswith("Bearer "):
+        logger.debug("Found user access token in Authorization header")
+        return auth_header[len("Bearer ") :]
+    return None

@@ -34,41 +34,17 @@ class TestDeleteAllExecutions:
         )
 
     @pytest.mark.asyncio
-    async def test_delete_all_executions_success(
-        self, service, mock_history_repo, mock_session
+    @pytest.mark.parametrize("group_ids", [[], None], ids=["empty-list", "none"])
+    async def test_no_groups_is_refused_and_deletes_nothing(
+        self, service, mock_history_repo, mock_session, group_ids
     ):
-        """Test successful deletion of all executions."""
-        mock_history_repo.delete_all_executions = AsyncMock(
-            return_value={
-                "run_count": 5,
-                "task_status_count": 10,
-                "error_trace_count": 2,
-            }
-        )
+        """An empty scope must not become "every tenant": no table is touched."""
+        with pytest.raises(ValueError, match="at least one teamspace"):
+            await service.delete_all_executions(group_ids)
 
-        with (
-            patch("src.services.trace.ExecutionTraceService") as mock_trace_service,
-            patch(
-                "src.services.execution.logs.writer.ExecutionLogsService"
-            ) as mock_logs_service,
-            patch(
-                "src.services.execution.run_records.RunRecordService"
-            ) as mock_exec_service,
-        ):
-            mock_trace_instance = MagicMock()
-            mock_trace_instance.repository = MagicMock()
-            mock_trace_instance.repository.delete_all = AsyncMock(return_value=3)
-            mock_trace_service.return_value = mock_trace_instance
-
-            mock_logs_instance = MagicMock()
-            mock_logs_instance.delete_all_logs = AsyncMock(return_value=5)
-            mock_logs_service.return_value = mock_logs_instance
-
-            mock_exec_service.executions = {}
-
-            result = await service.delete_all_executions()
-
-            assert result.success is True
+        mock_session.execute.assert_not_awaited()
+        mock_history_repo.get_job_ids_for_groups.assert_not_awaited()
+        mock_history_repo.delete_all_executions.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_delete_all_executions_with_group_ids(
@@ -263,7 +239,7 @@ class TestDeleteExecution:
 
             mock_exec_service.executions = {}
 
-            result = await service.delete_execution(1)
+            result = await service.delete_execution(1, group_ids=["group-1"])
 
             assert result.success is True
 
@@ -272,7 +248,7 @@ class TestDeleteExecution:
         """Test deletion of non-existent execution."""
         mock_history_repo.get_execution_by_id = AsyncMock(return_value=None)
 
-        result = await service.delete_execution(999)
+        result = await service.delete_execution(999, group_ids=["group-1"])
 
         assert result is None
 
@@ -335,7 +311,9 @@ class TestDeleteExecutionByJobId:
 
             mock_exec_service.executions = {}
 
-            result = await service.delete_execution_by_job_id(job_id)
+            result = await service.delete_execution_by_job_id(
+                job_id, group_ids=["group-1"]
+            )
 
             assert result.success is True
 
@@ -346,7 +324,9 @@ class TestDeleteExecutionByJobId:
         """Test deletion when job_id not found."""
         mock_history_repo.get_execution_by_job_id = AsyncMock(return_value=None)
 
-        result = await service.delete_execution_by_job_id("nonexistent")
+        result = await service.delete_execution_by_job_id(
+            "nonexistent", group_ids=["group-1"]
+        )
 
         assert result is None
 

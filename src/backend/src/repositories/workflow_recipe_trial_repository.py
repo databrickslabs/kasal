@@ -10,13 +10,13 @@ makes ``WorkflowRecipeRepository.list_missing_embeddings`` unscoped.
 """
 
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import delete, select
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.workflow_recipe_trial import WorkflowRecipeTrial
+from src.utils.sql_rowcount import rowcount
 
 
 class WorkflowRecipeTrialRepository:
@@ -76,22 +76,23 @@ class WorkflowRecipeTrialRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def delete_by_groups(self, group_ids: Optional[List[str]] = None) -> int:
-        """Delete a workspace's trials — or every trial when ``group_ids`` is
-        omitted, matching the unscoped (admin) arm of run deletion.
+    async def delete_by_groups(self, group_ids: List[str]) -> int:
+        """Delete these workspaces' trials; how many went.
 
         Trials measure runs; once the runs they describe are gone the ledger
         reports on nothing, and its ``linked_job_id`` values point at rows that
         no longer exist.
 
-        An empty LIST means "these zero workspaces" and deletes nothing —
-        only omitting the argument is the deliberate delete-everything.
+        There is no "every workspace" form, and an empty list means "these zero
+        workspaces": it deletes nothing, so an empty scope cannot become a
+        cross-tenant wipe.
         """
-        if group_ids is not None and not group_ids:
+        if not group_ids:
             return 0
-        stmt = delete(WorkflowRecipeTrial)
-        if group_ids is not None:
-            stmt = stmt.where(WorkflowRecipeTrial.group_id.in_(group_ids))
-        result = await self.session.execute(stmt)
+        result = await self.session.execute(
+            delete(WorkflowRecipeTrial).where(
+                WorkflowRecipeTrial.group_id.in_(group_ids)
+            )
+        )
         await self.session.flush()
-        return cast("CursorResult[Any]", result).rowcount or 0
+        return rowcount(result)

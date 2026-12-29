@@ -470,18 +470,6 @@ class TestDeleteTraceMethods:
         mock_session.flush.assert_called()
 
     @pytest.mark.asyncio
-    async def test_delete_all(self, repository, mock_session):
-        """Test deleting all traces."""
-        mock_result = MagicMock()
-        mock_result.rowcount = 100
-        mock_session.execute = AsyncMock(return_value=mock_result)
-
-        result = await repository.delete_all()
-
-        assert result == 100
-        mock_session.flush.assert_called()
-
-    @pytest.mark.asyncio
     async def test_delete_handles_database_error(self, repository, mock_session):
         """Test handling of database errors during deletion."""
         mock_session.execute = AsyncMock(side_effect=SQLAlchemyError("DB error"))

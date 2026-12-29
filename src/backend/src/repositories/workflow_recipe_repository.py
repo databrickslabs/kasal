@@ -6,13 +6,13 @@ tool bindings, so leaking one across workspaces would leak how another tenant
 builds their crews.
 """
 
-from typing import Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import Select, delete, select
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.workflow_recipe import WorkflowRecipe
+from src.utils.sql_rowcount import rowcount
 
 # Curations that take a recipe out of circulation entirely. "bad" and "hidden"
 # differ in meaning — one is a judgement, the other a preference — but both mean
@@ -153,22 +153,20 @@ class WorkflowRecipeRepository:
         await self.session.flush()
         return True
 
-    async def delete_by_groups(self, group_ids: Optional[List[str]] = None) -> int:
-        """Delete a workspace's recipes — or every recipe when ``group_ids`` is
-        omitted, matching the unscoped (admin) arm of run deletion.
+    async def delete_by_groups(self, group_ids: List[str]) -> int:
+        """Delete these workspaces' recipes; how many went.
 
-        An empty LIST is not the same as no argument: it means "these zero
-        workspaces", and deleting everything for it would be the exact
-        cross-tenant wipe the scoping elsewhere in this file exists to prevent.
+        There is no "every workspace" form, and an empty list means "these zero
+        workspaces": it deletes nothing, so an empty scope cannot become a
+        cross-tenant wipe.
         """
-        if group_ids is not None and not group_ids:
+        if not group_ids:
             return 0
-        stmt = delete(WorkflowRecipe)
-        if group_ids is not None:
-            stmt = stmt.where(WorkflowRecipe.group_id.in_(group_ids))
-        result = await self.session.execute(stmt)
+        result = await self.session.execute(
+            delete(WorkflowRecipe).where(WorkflowRecipe.group_id.in_(group_ids))
+        )
         await self.session.flush()
-        return cast("CursorResult[Any]", result).rowcount or 0
+        return rowcount(result)
 
     async def _find_similar_sqlite(
         self, query_embedding: List[float], group_ids: List[str], limit: int

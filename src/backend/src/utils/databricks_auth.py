@@ -27,14 +27,11 @@ wrappers; new code uses ``get_auth_context().get_headers()`` /
 """
 
 import asyncio
-import hashlib
 import logging
 import os
-import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
-import httpx
 from databricks.sdk import WorkspaceClient
 from databricks.sdk.config import Config
 
@@ -46,29 +43,36 @@ from src.utils.auth_caches import (
 )
 from src.utils.auth_caches import _PAT_TOKEN_CACHE as _PAT_TOKEN_CACHE
 from src.utils.auth_caches import _PAT_TOKEN_TTL_SECONDS as _PAT_TOKEN_TTL_SECONDS
-from src.utils.auth_caches import (
-    _obo_cache_get,
-    _obo_cache_put,
-    _pat_cache_get,
-    _pat_cache_put,
-)
 from src.utils.auth_caches import invalidate_pat_cache as invalidate_pat_cache
 from src.utils.auth_context import AuthContext, Renewer
 from src.utils.auth_resolution import _RESOLVING_AUTH as _RESOLVING_AUTH
 from src.utils.auth_store import AuthStoreNotRegistered, auth_store
+from src.utils.bearer_auth_headers import SSE_HEADERS, BearerHeaderChain
 from src.utils.credential_renewal import service_principal_renewer
 from src.utils.databricks_app import service_principal_env
 from src.utils.databricks_mcp_cli import get_mcp_access_token
+from src.utils.obo_validation import SDK_CALL_ERRORS, obo_context
+from src.utils.request_identity import (
+    extract_user_token_from_request as extract_user_token_from_request,
+)
 from src.utils.run_credential import current_primed_credential, record_primed_credential
-from src.utils.service_principal_oauth import client_credentials_token, sdk_bearer_token
+
+# Bound here because get_auth_context calls it by this name, which tests replace.
+from src.utils.stored_pat import database_pat as _database_pat
 
 logger = logging.getLogger(__name__)
 _OptStr = Optional[str]
 PRIME_TIMEOUT_SECONDS = 60.0
 
 
-class DatabricksAuth:
-    """Enhanced Databricks authentication class supporting PAT and OAuth OBO."""
+class DatabricksAuth(BearerHeaderChain):
+    """The process's Databricks auth configuration, and the legacy header chain.
+
+    Holds the workspace host, the app service principal's credentials and its
+    cached token. Minting the token is ``ServicePrincipalTokenCache``'s
+    (``service_principal_token``); picking a credential for a header is
+    ``BearerHeaderChain``'s (``bearer_auth_headers``).
+    """
 
     def __init__(self) -> None:
         self._api_token: Optional[str] = None
@@ -183,35 +187,6 @@ class DatabricksAuth:
         self._user_access_token = user_token
         logger.info("User access token set for OBO authentication")
 
-    def _is_service_token_expired(self) -> bool:
-        """Check if the cached service principal token is expired or about to expire."""
-        if not self._service_token or not self._service_token_fetched_at:
-            return True
-
-        elapsed = time.time() - self._service_token_fetched_at
-        # Consider token expired if it's within the refresh buffer of actual expiration
-        return elapsed >= (self._service_token_expires_in - self._token_refresh_buffer)
-
-    async def _refresh_service_token(self) -> Optional[str]:
-        """Refresh the service principal OAuth token."""
-        logger.info("Refreshing service principal OAuth token")
-        try:
-            # Get a new token using the service principal credentials
-            new_token = await self._get_service_principal_token()
-            if new_token:
-                self._service_token = new_token
-                import time
-
-                self._service_token_fetched_at = time.time()
-                logger.info("Service principal token refreshed successfully")
-                return new_token
-            else:
-                logger.debug("Failed to refresh service principal token")
-                return None
-        except Exception as e:
-            logger.error(f"Error refreshing service principal token: {e}")
-            return None
-
     async def get_auth_headers(
         self, mcp_server_url: Optional[str] = None, user_token: Optional[str] = None
     ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
@@ -242,167 +217,6 @@ class DatabricksAuth:
         except Exception as e:
             logger.error(f"Error getting auth headers: {e}")
             return None, str(e)
-
-    async def _get_unified_auth_headers(
-        self, mcp_server_url: Optional[str] = None, user_token: Optional[str] = None
-    ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-        """
-        Get authentication headers using unified fallback chain.
-        Tries in order: OBO (user token) → SPN (service principal) → PAT
-        """
-        try:
-            # Method 1: OBO — this call's token, else one set on a private instance
-            obo_token = user_token or self._user_access_token
-            if obo_token:
-                logger.info("Using OBO authentication with user access token")
-                return self._create_bearer_headers(obo_token, mcp_server_url)
-
-            # Method 2: Try SPN (Service Principal) with OAuth
-            if self._client_id and self._client_secret:
-                logger.info("Using service principal OAuth authentication")
-                # Check if cached service token is expired
-                if self._is_service_token_expired():
-                    logger.info("Service token expired or not cached, refreshing...")
-                    token = await self._refresh_service_token()
-                    if token:
-                        return self._create_bearer_headers(token, mcp_server_url)
-                    # Fail closed: a configured app identity never falls back to a PAT
-                    logger.warning("Failed to obtain service principal OAuth token")
-                    return None, "Service principal token unavailable"
-                elif self._service_token:  # always set when not expired
-                    logger.info("Using cached service principal OAuth token")
-                    return self._create_bearer_headers(
-                        self._service_token, mcp_server_url
-                    )
-
-            # Method 3: Try PAT (Personal Access Token), only without an app identity
-            if self._api_token:
-                logger.info("Using PAT authentication")
-                # Validate token before using
-                if await self._validate_token():
-                    return self._create_bearer_headers(self._api_token, mcp_server_url)
-                else:
-                    logger.warning("PAT validation failed, trying next auth method")
-
-            # No authentication method available — this is expected when
-            # Databricks auth has not been configured yet; not an error.
-            logger.debug("No authentication method available (tried OBO, SPN, PAT)")
-            return None, "No Databricks authentication method available"
-
-        except AuthStoreNotRegistered:
-            raise
-        except Exception as e:
-            logger.error(f"Error in unified auth: {e}")
-            return None, str(e)
-
-    def _create_bearer_headers(
-        self, token: str, mcp_server_url: Optional[str] = None
-    ) -> Tuple[Dict[str, str], None]:
-        """Create Bearer token headers with optional MCP server headers."""
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        }
-
-        # Add SSE headers if it's an MCP server request
-        if mcp_server_url:
-            headers.update(
-                {
-                    "Accept": "text/event-stream",
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                }
-            )
-
-        return headers, None
-
-    async def _get_service_principal_token(self) -> Optional[str]:
-        """Get OAuth token for service principal using client credentials flow."""
-        try:
-            if not self._client_id or not self._client_secret:
-                logger.error(
-                    "Missing client credentials for service principal authentication"
-                )
-                return None
-
-            # The SDK's OAuth M2M provider first; the manual flow when it fails
-            # or hands back no Bearer header.
-            try:
-                token = sdk_bearer_token(
-                    self._workspace_host, self._client_id, self._client_secret
-                )
-                if token is not None:
-                    self._service_token = token
-                    self._service_token_fetched_at = time.time()
-                    logger.info(
-                        "Successfully obtained service principal OAuth token via SDK"
-                    )
-                    return token
-
-            except Exception as sdk_error:
-                logger.debug(f"SDK OAuth failed, trying manual approach: {sdk_error}")
-
-            # Manual OAuth client credentials flow as fallback
-            return await self._manual_oauth_flow()
-
-        except Exception as e:
-            logger.error(f"Error getting service principal token: {e}")
-            return None
-
-    async def _manual_oauth_flow(self) -> Optional[str]:
-        """Manual OAuth client credentials flow for service principal."""
-        try:
-            if not (self._workspace_host and self._client_id and self._client_secret):
-                logger.error("No workspace host / SPN credentials available for OAuth")
-                return None
-
-            minted = await client_credentials_token(
-                self._workspace_host, self._client_id, self._client_secret
-            )
-            if minted is None:
-                return None
-            access_token, self._service_token_expires_in = minted
-            self._service_token = access_token
-            self._service_token_fetched_at = time.time()
-            logger.info(
-                f"Successfully obtained OAuth token via manual flow (expires in {self._service_token_expires_in}s)"
-            )
-            return access_token
-
-        except Exception as e:
-            logger.error(f"Error in manual OAuth flow: {e}")
-            return None
-
-    async def _validate_token(self) -> bool:
-        """Validate the API token by making a simple API call."""
-        try:
-            if not self._api_token or not self._workspace_host:
-                return False
-
-            # Simple validation call to get current user
-            url = f"{self._workspace_host}/api/2.0/preview/scim/v2/Me"
-            headers = {
-                "Authorization": f"Bearer {self._api_token}",
-                "Content-Type": "application/json",
-            }
-
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(url, headers=headers)
-
-            if response.status_code == 200:
-                user_data = response.json()
-                username = user_data.get("userName", "Unknown")
-                logger.info(f"Token validated for user: {username}")
-                return True
-            else:
-                logger.error(
-                    f"Token validation failed with status {response.status_code}"
-                )
-                return False
-
-        except Exception as e:
-            logger.error(f"Error validating token: {e}")
-            return False
 
     def get_workspace_host(self) -> Optional[str]:
         """Get the workspace host."""
@@ -507,114 +321,6 @@ def local_dev_credential() -> Tuple[Optional[str], Optional[Renewer]]:
     if token is None:
         return None, None
     return token, profile_renewer(settings.KASAL_LOCAL_PROFILE.strip())
-
-
-def extract_user_token_from_request(request: Any) -> Optional[str]:
-    """
-    Extract user access token from request headers for OBO authentication.
-
-    Args:
-        request: FastAPI request object or similar with headers
-
-    Returns:
-        Optional[str]: User access token if found
-    """
-    try:
-        # Check for X-Forwarded-Access-Token header (Databricks Apps standard)
-        if hasattr(request, "headers"):
-            token: Optional[str] = request.headers.get("X-Forwarded-Access-Token")
-            if token:
-                logger.debug(
-                    "Found user access token in X-Forwarded-Access-Token header"
-                )
-                return token
-
-        # Fallback to Authorization header if no forwarded token
-        if hasattr(request, "headers"):
-            auth_header: Optional[str] = request.headers.get("Authorization")
-            if auth_header and auth_header.startswith("Bearer "):
-                token = auth_header[7:]  # Remove 'Bearer ' prefix
-                logger.debug("Found user access token in Authorization header")
-                return token
-
-        return None
-
-    except Exception as e:
-        logger.debug(f"Error extracting user token: {e}")
-        return None
-
-
-async def _database_pat(group_id: Optional[str]) -> Optional[str]:
-    """Priority 3 of get_auth_context: the PAT from the API keys table.
-
-    The candidate groups are the explicit ``group_id`` or the request's groups,
-    primary first. The per-group read is the registered auth store's
-    (``services/settings/auth_store.py``). A failed lookup is logged and reads as
-    no PAT; an UNREGISTERED store raises instead (fail-closed)."""
-    from src.utils.user_context import UserContext
-
-    pat_token = None
-    logger.debug(
-        "[AUTH] Priority 2: Attempting PAT authentication from API Keys Service"
-    )
-    try:
-        # Build the candidate group_ids to look the PAT up under.
-        # Priority: 1. an explicit group_id parameter (background threads);
-        #           2. ALL of the request's groups (UserContext), primary
-        #              first. A user can belong to several groups and have
-        #              their PAT configured under ANY of them, so checking
-        #              only primary_group_id silently misses it (the bug
-        #              behind "No PAT found with group_id=<primary>").
-        candidate_group_ids: list = []
-        if group_id:
-            candidate_group_ids = [group_id]
-        else:
-            try:
-                group_context = UserContext.get_group_context()
-                if group_context is not None:
-                    gids = getattr(group_context, "group_ids", None)
-                    gids = list(gids) if isinstance(gids, (list, tuple)) else []
-                    primary = getattr(group_context, "primary_group_id", None)
-                    # Try the primary group first, then the rest.
-                    if primary:
-                        gids = [primary] + [g for g in gids if g != primary]
-                    candidate_group_ids = gids
-                    logger.debug(
-                        f"[AUTH PAT] Candidate group_ids for PAT lookup: {candidate_group_ids}"
-                    )
-            except Exception as e:
-                logger.debug(
-                    f"[AUTH PAT] Could not get group_ids from UserContext: {e}"
-                )
-
-        if not candidate_group_ids:
-            logger.debug(
-                "[AUTH] Priority 2: No group_id available for PAT lookup (neither passed nor from UserContext)"
-            )
-
-        for gid in candidate_group_ids:
-            cached_pat = _pat_cache_get(gid)
-            if cached_pat is not None:
-                if cached_pat[0]:
-                    pat_token = cached_pat[0]
-                    logger.debug(f"[AUTH PAT] ✓ PAT cache hit for group_id={gid}")
-                    break
-                # Cached negative result for this group — try the next one.
-                continue
-            logger.debug(
-                f"[AUTH PAT] Attempting to load PAT from database with group_id={gid}"
-            )
-            pat_token = await auth_store().pat_for_group(gid)
-            _pat_cache_put(gid, pat_token)
-            if pat_token:
-                break
-            logger.debug(f"[AUTH PAT] No PAT found in database with group_id={gid}")
-
-    except AuthStoreNotRegistered:
-        raise
-    except Exception as e:
-        logger.error(f"[AUTH PAT] Error during PAT lookup: {e}")
-    return pat_token
 
 
 async def prime_run_credential() -> bool:
@@ -741,51 +447,12 @@ async def get_auth_context(
         # Unified authentication chain: OBO → SPN → PAT (applies to ALL services)
         logger.debug("[AUTH] Starting unified authentication chain: OBO → SPN → PAT")
 
-        # Priority 1: Try OBO (On-Behalf-Of) if user token provided
+        # Priority 1: OBO (On-Behalf-Of) when a user token is provided. A token the
+        # workspace refuses falls through to the service principal and the PAT.
         if user_token:
-            logger.debug(
-                "[AUTH] Priority 1: Attempting OBO authentication with user token"
-            )
-            token_hash = hashlib.sha256(user_token.encode()).hexdigest()
-            cached = _obo_cache_get(token_hash)
-            if cached is not None:
-                logger.debug("[AUTH] Priority 1: ✓ OBO validation cache hit")
-                return AuthContext(
-                    token=user_token,
-                    workspace_url=workspace_url,
-                    auth_method="obo",
-                    user_identity=cached[0],
-                )
-            try:
-
-                def _validate_obo_token() -> Optional[str]:
-                    # auth_type="pat" pins token auth explicitly so SPN env vars
-                    # can't hijack the client — no _clean_environment os.environ
-                    # mutation needed (which raced across threads).
-                    client = WorkspaceClient(
-                        host=workspace_url, token=user_token, auth_type="pat"
-                    )
-                    current_user = client.current_user.me()
-                    return getattr(current_user, "user_name", None) or getattr(
-                        current_user, "application_id", None
-                    )
-
-                # SCIM round trip runs in a worker thread so the event loop
-                # is never blocked (PERF-006).
-                user_identity = await asyncio.to_thread(_validate_obo_token)
-                _obo_cache_put(token_hash, user_identity)
-                logger.info(
-                    f"[AUTH] Priority 1: ✓ OBO authentication successful for user: {user_identity}"
-                )
-                return AuthContext(
-                    token=user_token,
-                    workspace_url=workspace_url,
-                    auth_method="obo",
-                    user_identity=user_identity,
-                )
-            except Exception as e:
-                logger.warning(f"[AUTH] Priority 1: ✗ OBO authentication failed: {e}")
-                logger.debug("[AUTH] Falling back to SPN/PAT authentication")
+            obo = await obo_context(user_token, workspace_url)
+            if obo is not None:
+                return obo
         else:
             logger.debug("[AUTH] Priority 1: No user token provided, skipping OBO")
 
@@ -987,52 +654,44 @@ async def get_current_databricks_user(
         Tuple[Optional[str], Optional[str]]: (user_identity, error_message)
         The user_identity will be the email for users or application_id for service principals
     """
+    workspace_client = await get_workspace_client(user_token=user_token)
+    if not workspace_client:
+        return None, "Failed to create workspace client"
     try:
-        # Get or create a workspace client with appropriate authentication
-        workspace_client = await get_workspace_client(user_token=user_token)
-        if not workspace_client:
-            return None, "Failed to create workspace client"
+        current_user = workspace_client.current_user.me()
+    except SDK_CALL_ERRORS as e:
+        logger.warning("Error getting current user identity: %s", e)
+        return None, f"Failed to get current user: {e}"
+    if not current_user:
+        return None, "current_user.me() returned None"
+    return _identity_of(current_user)
 
-        # Get current user identity
-        try:
-            current_user = workspace_client.current_user.me()
-            if current_user:
-                # For regular users, use user_name (email)
-                if hasattr(current_user, "user_name") and current_user.user_name:
-                    logger.info(f"Identified Databricks user: {current_user.user_name}")
-                    return current_user.user_name, None
-                # For service principals, use application_id
-                elif hasattr(current_user, "applicationId") and (
-                    current_user.applicationId
-                ):
-                    app_id = current_user.applicationId
-                    logger.info(f"Identified Databricks service principal: {app_id}")
-                    return app_id, None
-                # For display name fallback
-                elif (
-                    hasattr(current_user, "display_name") and current_user.display_name
-                ):
-                    logger.info(
-                        f"Using display name as identity: {current_user.display_name}"
-                    )
-                    return current_user.display_name, None
-                else:
-                    return (
-                        None,
-                        "Could not determine user identity from current_user object",
-                    )
-            else:
-                return None, "current_user.me() returned None"
 
-        except Exception as e:
-            logger.error(f"Error getting current user identity: {e}")
-            return None, f"Failed to get current user: {str(e)}"
+def _identity_of(current_user: object) -> Tuple[Optional[str], Optional[str]]:
+    """A user's email, else a service principal's application id, else the display name."""
+    for attribute, kind in (
+        ("user_name", "Databricks user"),
+        ("applicationId", "Databricks service principal"),
+        ("display_name", "display name as identity"),
+    ):
+        value = getattr(current_user, attribute, None)
+        if isinstance(value, str) and value:
+            logger.info("Identified %s: %s", kind, value)
+            return value, None
+    return None, "Could not determine user identity from current_user object"
 
-    except AuthStoreNotRegistered:
-        raise
-    except Exception as e:
-        logger.error(f"Error in get_current_databricks_user: {e}")
-        return None, str(e)
+
+def _sse_headers() -> Dict[str, str]:
+    """The headers an SSE endpoint needs on top of the credential."""
+    return {"Content-Type": "application/json", **SSE_HEADERS}
+
+
+def _mcp_bearer(token: Optional[str], include_sse_headers: bool) -> Dict[str, str]:
+    """A Bearer header for an MCP server, plus the SSE headers when asked for."""
+    headers = {"Authorization": f"Bearer {token}"}
+    if include_sse_headers:
+        headers.update(_sse_headers())
+    return headers
 
 
 async def get_mcp_auth_headers(
@@ -1079,17 +738,10 @@ async def get_mcp_auth_headers(
 
                 # If OBO authentication succeeded, use those headers
                 if headers and not auth_error:
-                    # Only add SSE headers if specifically requested (for SSE endpoints)
+                    # The SSE headers only when asked for (SSE endpoints), and
+                    # never over ones the chain already set.
                     if include_sse_headers:
-                        if "Content-Type" not in headers:
-                            headers["Content-Type"] = "application/json"
-                        if "Accept" not in headers:
-                            headers["Accept"] = "text/event-stream"
-                        if "Cache-Control" not in headers:
-                            headers["Cache-Control"] = "no-cache"
-                        if "Connection" not in headers:
-                            headers["Connection"] = "keep-alive"
-
+                        headers = {**_sse_headers(), **headers}
                     logger.info("Successfully using OBO authentication for MCP")
                     return headers, None
                 else:
@@ -1104,20 +756,7 @@ async def get_mcp_auth_headers(
         # Second try: API key from service if provided
         if api_key:
             logger.info("Using API key authentication for MCP")
-            headers = {"Authorization": f"Bearer {api_key}"}
-
-            # Only add SSE headers if specifically requested
-            if include_sse_headers:
-                headers.update(
-                    {
-                        "Content-Type": "application/json",
-                        "Accept": "text/event-stream",
-                        "Cache-Control": "no-cache",
-                        "Connection": "keep-alive",
-                    }
-                )
-
-            return headers, None
+            return _mcp_bearer(api_key, include_sse_headers), None
 
         # Third try: Get token from Databricks CLI
         logger.info("Falling back to Databricks CLI authentication for MCP")
@@ -1125,21 +764,7 @@ async def get_mcp_auth_headers(
         if error:
             return None, error
 
-        # Return clean headers by default, add SSE headers only if requested
-        headers = {"Authorization": f"Bearer {access_token}"}
-
-        # Only add SSE headers if specifically requested (for SSE endpoints)
-        if include_sse_headers:
-            headers.update(
-                {
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                    "Cache-Control": "no-cache",
-                    "Connection": "keep-alive",
-                }
-            )
-
-        return headers, None
+        return _mcp_bearer(access_token, include_sse_headers), None
 
     except AuthStoreNotRegistered:
         raise

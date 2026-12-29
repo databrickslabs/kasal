@@ -85,7 +85,7 @@ class TestConfigureSpnExperiments:
                 # UC trace location active (real builder needs MLflow >=3.11's
                 # UnityCatalog import, which the mocked mlflow breaks here).
                 patch(
-                    "src.services.mlflow.mlflow_setup._build_uc_trace_location",
+                    "src.services.mlflow.trace_target._build_uc_trace_location",
                     return_value=MagicMock(),
                 ),
             ):
@@ -171,7 +171,7 @@ class TestConfigureSpnExperiments:
                 ),
                 patch("src.services.mlflow.integration.enable_autologs", MagicMock()),
                 patch(
-                    "src.services.mlflow.mlflow_setup._build_uc_trace_location",
+                    "src.services.mlflow.trace_target._build_uc_trace_location",
                     return_value=MagicMock(),
                 ),
             ):

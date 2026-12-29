@@ -4,7 +4,7 @@ import contextlib
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 
 def make_run(job_id=None, **kwargs):
@@ -51,20 +51,18 @@ def make_service(session=None, history_repo=None, logs_repo=None):
 
 @contextlib.contextmanager
 def patch_deletion_services(mock_trace_svc, mock_logs_svc):
-    """
-    Patch ExecutionTraceService and ExecutionLogsService used inside
-    the execution_history_service methods via local imports.
-    """
-    import src.services.execution.logs.writer as logs_mod
-    import src.services.trace.service as trace_mod
+    """Replace the trace and logs services the deletion paths construct.
 
-    original_trace = trace_mod.ExecutionTraceService
-    original_logs = logs_mod.ExecutionLogsService
-
-    trace_mod.ExecutionTraceService = lambda s: mock_trace_svc
-    logs_mod.ExecutionLogsService = lambda s: mock_logs_svc
-    try:
+    They are imported inside the methods, ``from src.services.trace import
+    ExecutionTraceService`` and ``from src.services.execution.logs.writer import
+    ExecutionLogsService``, so each is patched where that import reads it: the
+    ``src.services.trace`` package, not the ``service`` module it re-exports.
+    """
+    with (
+        patch("src.services.trace.ExecutionTraceService", lambda s: mock_trace_svc),
+        patch(
+            "src.services.execution.logs.writer.ExecutionLogsService",
+            lambda s: mock_logs_svc,
+        ),
+    ):
         yield
-    finally:
-        trace_mod.ExecutionTraceService = original_trace
-        logs_mod.ExecutionLogsService = original_logs

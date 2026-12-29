@@ -117,8 +117,8 @@ async def test_assign_user_to_group_creates_user_and_association(monkeypatch):
         async def add(self, gu):
             return gu
 
-    module.GroupRepository = FakeGroupRepo
-    module.GroupUserRepository = FakeGroupUserRepo
+    monkeypatch.setattr(module, "GroupRepository", FakeGroupRepo)
+    monkeypatch.setattr(module, "GroupUserRepository", FakeGroupUserRepo)
 
     # Return an existing user from SELECT to avoid creating ORM User
     existing_user = SimpleNamespace(id="u-1", email="user@example.com")
@@ -144,8 +144,8 @@ async def test_update_group_not_found_raises(monkeypatch):
         async def get(self, gid):
             return None
 
-    module.GroupRepository = FakeGroupRepo
-    module.GroupUserRepository = lambda s: None
+    monkeypatch.setattr(module, "GroupRepository", FakeGroupRepo)
+    monkeypatch.setattr(module, "GroupUserRepository", lambda s: None)
 
     svc = Svc(FakeSession())
     with pytest.raises(ValueError):
@@ -185,8 +185,8 @@ async def test_list_group_users_email_fallback(monkeypatch):
                 )
             ]
 
-    module.GroupRepository = FakeGroupRepo
-    module.GroupUserRepository = FakeGroupUserRepo
+    monkeypatch.setattr(module, "GroupRepository", FakeGroupRepo)
+    monkeypatch.setattr(module, "GroupUserRepository", FakeGroupUserRepo)
 
     svc = Svc(FakeSession())
     rows = await svc.list_group_users("g1")

@@ -3,6 +3,7 @@
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from src.utils.databricks_auth import DatabricksAuth
@@ -302,7 +303,7 @@ class TestGetServicePrincipalToken:
         with (
             patch(
                 "src.utils.service_principal_oauth.WorkspaceClient",
-                side_effect=Exception("sdk fail"),
+                side_effect=ValueError("sdk fail"),
             ),
             patch.object(
                 auth,
@@ -314,20 +315,21 @@ class TestGetServicePrincipalToken:
             assert await auth._get_service_principal_token() == "manual"
 
     @pytest.mark.asyncio
-    async def test_outer_exception(self):
+    async def test_both_flows_failing_mints_nothing(self):
+        """The SDK cannot configure and the manual flow gets no token: None, no raise."""
         auth = make_auth(
             client_id="c", client_secret="s", workspace_host="https://h.com"
         )
         with (
             patch(
                 "src.utils.service_principal_oauth.WorkspaceClient",
-                side_effect=Exception("sdk"),
+                side_effect=ValueError("sdk"),
             ),
             patch.object(
                 auth,
                 "_manual_oauth_flow",
                 new_callable=AsyncMock,
-                side_effect=Exception("manual"),
+                return_value=None,
             ),
         ):
             assert await auth._get_service_principal_token() is None
@@ -400,7 +402,7 @@ class TestDatabricksAuthHttpxMethods:
             workspace_host="https://h.com", client_id="c", client_secret="s"
         )
         mc = AsyncMock()
-        mc.post.side_effect = Exception("err")
+        mc.post.side_effect = httpx.ConnectError("err")
         with patch("src.utils.service_principal_oauth.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -414,7 +416,7 @@ class TestDatabricksAuthHttpxMethods:
         mr.json.return_value = {"userName": "u@example.com"}
         mc = AsyncMock()
         mc.get.return_value = mr
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.bearer_auth_headers.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._validate_token() is True
@@ -442,7 +444,7 @@ class TestDatabricksAuthHttpxMethods:
         mr.status_code = 401
         mc = AsyncMock()
         mc.get.return_value = mr
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.bearer_auth_headers.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._validate_token() is False
@@ -451,8 +453,8 @@ class TestDatabricksAuthHttpxMethods:
     async def test_validate_exception(self):
         auth = self._mk(api_token="t", workspace_host="https://h.com")
         mc = AsyncMock()
-        mc.get.side_effect = Exception("err")
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        mc.get.side_effect = httpx.ConnectError("err")
+        with patch("src.utils.bearer_auth_headers.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._validate_token() is False

@@ -288,3 +288,64 @@ class TestKickoff:
 
         # flow_data should have been updated from config
         assert bf._flow_data["flow_config"] == {"startingPoints": [{"nodeId": "sp1"}]}
+
+
+class TestConversationalTurn:
+    """kickoff() is the path production takes, so a turn must be whole on it."""
+
+    def _setup(self):
+        bf = BackendFlow(job_id="job-1", flow_id=uuid.uuid4())
+        bf._flow_data = {
+            "id": None,
+            "name": "f",
+            "crew_id": None,
+            "nodes": [],
+            "edges": [],
+            "flow_config": {},
+        }
+        bf._config = {"callbacks": {}}
+        engine_flow = MagicMock()
+        engine_flow.starting_point_0 = MagicMock()
+        engine_flow.kickoff_async = AsyncMock(return_value="ran")
+        engine_flow.state = None
+        return bf, engine_flow
+
+    @pytest.mark.asyncio
+    async def test_kickoff_puts_this_turns_outcome_into_state(self):
+        bf, engine_flow = self._setup()
+
+        async def choose(_engine_flow):
+            bf._turn_outcome = "report"
+
+        with (
+            patch.object(bf, "flow", new=AsyncMock(return_value=engine_flow)),
+            patch.object(bf, "_narrow_to_outcome", new=AsyncMock(side_effect=choose)),
+            patch("src.db.session._request_session"),
+        ):
+            result = await bf.kickoff()
+
+        assert result["success"] is True
+        inputs = engine_flow.kickoff_async.await_args.kwargs["inputs"]
+        assert inputs["last_outcome"] == "report"
+
+    @pytest.mark.asyncio
+    async def test_a_turn_answered_from_state_closes_once(self):
+        bf, engine_flow = self._setup()
+
+        async def answer_from_state(_engine_flow):
+            bf._state_answer = "from state"
+
+        close_turn = AsyncMock()
+        with (
+            patch.object(bf, "flow", new=AsyncMock(return_value=engine_flow)),
+            patch.object(
+                bf, "_narrow_to_outcome", new=AsyncMock(side_effect=answer_from_state)
+            ),
+            patch.object(bf, "_close_turn", new=close_turn),
+            patch("src.db.session._request_session"),
+        ):
+            result = await bf.kickoff()
+
+        assert result["result"] == "from state"
+        engine_flow.kickoff_async.assert_not_awaited()
+        close_turn.assert_awaited_once_with(engine_flow, "from state")

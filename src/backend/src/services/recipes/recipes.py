@@ -400,9 +400,7 @@ class WorkflowRecipeService(RecipeMeasurementMixin):
             await self.session.commit()
         return deleted
 
-    async def delete_for_groups(
-        self, group_ids: Optional[List[str]] = None
-    ) -> Dict[str, int]:
+    async def delete_for_groups(self, group_ids: List[str]) -> Dict[str, int]:
         """Drop the recipe library and its trial ledger for these workspaces.
 
         Called when run history is deleted: recipes are distilled FROM runs and
@@ -411,7 +409,8 @@ class WorkflowRecipeService(RecipeMeasurementMixin):
         they erased. Trials go with them for the same reason — they measure runs.
 
         Does not commit: run deletion owns the transaction, so the recipes and
-        the runs they came from disappear together or not at all.
+        the runs they came from disappear together or not at all. An empty list
+        deletes nothing; there is no "every workspace" form.
         """
         recipes = await self.repository.delete_by_groups(group_ids)
         trials = await self.trial_repository.delete_by_groups(group_ids)
