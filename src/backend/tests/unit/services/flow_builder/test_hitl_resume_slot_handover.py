@@ -10,12 +10,13 @@ when a user approves quickly. The relaunch must take the slot over instead.
 """
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from src.services.execution.run_admission import DuplicateRunError, RunAdmission
 from src.services.flow_builder import process_executor as module
+from src.utils.user_context import GroupContext
 
 
 def _executor_with_gate():
@@ -42,7 +43,7 @@ async def test_the_relaunch_waits_for_the_paused_run_and_then_runs():
             executor.run_flow_isolated(
                 execution_id="exec-1",
                 flow_config={"resume_from_execution_id": "exec-1"},
-                group_context=MagicMock(),
+                group_context=GroupContext(group_ids=["group-1"]),
             )
         )
         await asyncio.sleep(0.02)
@@ -68,6 +69,8 @@ async def test_a_fresh_run_under_a_held_id_is_still_refused():
     ):
         with pytest.raises(DuplicateRunError):
             await executor.run_flow_isolated(
-                execution_id="exec-1", flow_config={}, group_context=MagicMock()
+                execution_id="exec-1",
+                flow_config={},
+                group_context=GroupContext(group_ids=["group-1"]),
             )
     executor._run_admitted.assert_not_awaited()

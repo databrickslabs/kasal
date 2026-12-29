@@ -172,7 +172,10 @@ class TestRunFlowInProcessDeep:
         opened.assert_awaited_once()
 
     def test_deep_no_gc(self):
-        assert _run_with_stubs(FlowRunStubs())["status"] == "COMPLETED"
+        """No teamspace: the child stops the run, and it ends FAILED saying why."""
+        r = _run_with_stubs(FlowRunStubs())
+        assert r["status"] == "FAILED"
+        assert "no teamspace" in r["error"]
 
     def test_deep_flow_exc(self):
         r = _run_with_stubs(

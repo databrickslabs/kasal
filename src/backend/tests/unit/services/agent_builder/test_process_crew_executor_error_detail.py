@@ -103,9 +103,10 @@ def _run_with_prepare_false(crew_config):
                 mock_crew_preparation_cls,
             )
         )
+        # As the parent stamps it: the child refuses a payload with no teamspace.
         return run_crew_in_process(
             execution_id="e-prep-fail",
-            crew_config=crew_config,
+            crew_config={**crew_config, "group_id": "group-1"},
         )
 
 

@@ -5,6 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.utils.user_context import GroupContext
+
+#: The run's teamspace: the parent refuses a run handed none.
+_RUN = GroupContext(group_ids=["group-1"])
+
 
 class TestRunCrewInProcess:
     """Test run_crew_in_process function."""
@@ -212,7 +217,7 @@ class TestRunCrewIsolated:
 
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
             result = await executor.run_crew_isolated(
-                execution_id="test-exec-4", crew_config=crew_config, group_context=None
+                execution_id="test-exec-4", crew_config=crew_config, group_context=_RUN
             )
 
         assert result["status"] == "STOPPED"
@@ -240,7 +245,7 @@ class TestRunCrewIsolated:
 
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
             result = await executor.run_crew_isolated(
-                execution_id="test-exec-5", crew_config=crew_config, group_context=None
+                execution_id="test-exec-5", crew_config=crew_config, group_context=_RUN
             )
 
         assert result["status"] == "FAILED"
@@ -271,7 +276,7 @@ class TestRunCrewIsolated:
 
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
             result = await executor.run_crew_isolated(
-                execution_id="test-exec-6", crew_config=crew_config, group_context=None
+                execution_id="test-exec-6", crew_config=crew_config, group_context=_RUN
             )
 
         assert result["status"] == "COMPLETED"
@@ -301,7 +306,7 @@ class TestRunCrewIsolated:
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
             # The process should be tracked during execution
             await executor.run_crew_isolated(
-                execution_id="test-exec-8", crew_config=crew_config, group_context=None
+                execution_id="test-exec-8", crew_config=crew_config, group_context=_RUN
             )
 
         # Process was added to tracking
@@ -387,32 +392,18 @@ class TestGroupContextHandling:
         assert crew_config.get("user_token") is None
 
     @pytest.mark.asyncio
-    async def test_no_group_context_logs_warning(self, executor):
-        """Test that missing group context logs security warning."""
-        mock_process = MagicMock()
-        mock_process.pid = 12345
-        mock_process.exitcode = 0
-        mock_process.start = MagicMock()
-        mock_process.join = MagicMock()
-        mock_process.is_alive.return_value = False  # already exited
-
-        mock_queue = MagicMock()
-        mock_queue.empty.return_value = True
-
-        executor._ctx.Process.return_value = mock_process
-        executor._ctx.Queue.return_value = mock_queue
-
+    async def test_no_group_context_is_refused_before_spawn(self, executor):
+        """A run with no teamspace ends FAILED and no process is created."""
         crew_config = {"agents": [], "tasks": []}
 
-        with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
-            with patch(
-                "src.services.agent_builder.crew_parent_run.logger"
-            ) as mock_logger:
-                await executor.run_crew_isolated(
-                    execution_id="test-no-context",
-                    crew_config=crew_config,
-                    group_context=None,
-                )
+        with patch("src.services.execution.run_tenant.logger") as mock_logger:
+            result = await executor.run_crew_isolated(
+                execution_id="test-no-context",
+                crew_config=crew_config,
+                group_context=None,
+            )
 
-                # Should log error about missing group context
-                mock_logger.error.assert_called()
+        assert result["status"] == "FAILED"
+        assert "no teamspace" in result["error"]
+        executor._ctx.Process.assert_not_called()
+        mock_logger.error.assert_called_once()

@@ -273,22 +273,31 @@ class TestNoRecursionIntoTheRouter:
         )
 
     async def test_concurrent_routed_reads_do_not_interfere(self):
-        """The guard is a ContextVar, so tasks must not demote each other."""
+        """The guard is a ContextVar, so tasks must not demote each other.
+
+        The patches wrap the gather, not each task. Four tasks that each enter
+        and leave the same ``patch.object`` around an ``await`` exit in a
+        different order than they entered, so each restores the previous task's
+        mock and the last one never comes off: the router stayed on its Lakebase
+        branch, with ``DATABRICKS_CLIENT_ID`` set, for every later test on the
+        worker.
+        """
         from contextlib import ExitStack
 
         results = []
+        factory, _ = _raw_factory()
 
         async def one():
-            factory, _ = _raw_factory()
-            with ExitStack() as stack:
-                _on_lakebase(stack)
-                stack.enter_context(_snapshot_factory(factory))
-                async with session_module.routed_scoped_session() as s:
-                    await asyncio.sleep(0)
-                    results.append(s._mock_name)
+            async with session_module.routed_scoped_session() as s:
+                await asyncio.sleep(0)
+                results.append(s._mock_name)
 
-        await asyncio.gather(*(asyncio.create_task(one()) for _ in range(4)))
+        with ExitStack() as stack:
+            _on_lakebase(stack)
+            stack.enter_context(_snapshot_factory(factory))
+            await asyncio.gather(*(asyncio.create_task(one()) for _ in range(4)))
         assert results == ["LAKEBASE"] * 4
+        factory.assert_not_called()
 
 
 class TestTheChatPathIsConverted:

@@ -220,52 +220,25 @@ class TestProcessFlowExecutorExecutionIdHandling:
         assert flow_config.get("execution_id") == execution_id
 
     @pytest.mark.asyncio
-    async def test_execution_id_added_to_flow_config_without_group_context(
+    async def test_a_run_without_group_context_is_refused_before_its_payload(
         self, executor
     ):
-        """Test that execution_id is added to flow_config as fallback without group_context."""
+        """No group context: the run ends FAILED before anything is stamped or spawned."""
         execution_id = "flow_exec_fallback_456"
         flow_config = {"nodes": [], "edges": [], "flow_config": {}}
+        executor._ctx.Process = MagicMock()
 
-        # Mock the Process creation
-        mock_process = MagicMock()
-        mock_process.pid = 22346
-        mock_process.start = MagicMock()
-        mock_process.join = MagicMock()
-        mock_process.exitcode = 0
-        mock_process.is_alive = MagicMock(return_value=False)
-
-        executor._ctx.Process = MagicMock(return_value=mock_process)
-
-        # Mock the result queue
-        mock_result_queue = MagicMock()
-        mock_result_queue.empty = MagicMock(return_value=False)
-        mock_result_queue.get_nowait = MagicMock(
-            return_value={"status": "COMPLETED", "result": "flow_result"}
+        result = await executor.run_flow_isolated(
+            execution_id=execution_id,
+            flow_config=flow_config,
+            group_context=None,  # No group context
+            inputs={},
         )
 
-        executor._ctx.Queue = MagicMock(return_value=mock_result_queue)
-
-        # Mock log queue processing and the result collection
-        with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
-            with patch(
-                "src.services.flow_builder.process_executor.collect_result",
-                new=AsyncMock(
-                    return_value=[{"status": "COMPLETED", "result": "flow_result"}]
-                ),
-            ):
-                try:
-                    await executor.run_flow_isolated(
-                        execution_id=execution_id,
-                        flow_config=flow_config,
-                        group_context=None,  # No group context
-                        inputs={},
-                    )
-                except Exception:
-                    pass  # We just want to verify the config
-
-        # Verify execution_id was added via fallback
-        assert flow_config.get("execution_id") == execution_id
+        assert result["status"] == "FAILED"
+        assert result["execution_id"] == execution_id
+        assert "execution_id" not in flow_config
+        executor._ctx.Process.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_execution_id_overwrites_when_group_context_provided(

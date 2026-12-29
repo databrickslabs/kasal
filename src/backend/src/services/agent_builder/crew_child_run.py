@@ -105,19 +105,26 @@ def adopt_crew_group_context(
     processes, so the group (and the OBO token, when there is one) is set
     again here from the payload. The run's event loop task copies this
     context when it is created, so everything on the loop sees it.
+
+    Raises:
+        RunTenantError: the payload names no teamspace, or the context did
+            not take effect. The entry point makes that the FAILED result.
     """
-    group_id = _text(crew_config.get("group_id"))
-    if not group_id:
-        log.error(
-            "%s SECURITY: No group_id in crew_config - multi-tenant isolation "
-            "will fail",
-            LABEL,
-        )
-        return
-    from src.services.execution.run_tenant import apply_run_group_context
+    from src.services.execution.run_tenant import (
+        RunTenantError,
+        apply_run_group_context,
+    )
     from src.services.llm.manager import set_subprocess_user_token
     from src.utils.user_context import GroupContext, UserContext
 
+    group_id = _text(crew_config.get("group_id"))
+    if not group_id:
+        # Defence in depth: the parent refuses a run with no teamspace, so a
+        # payload without one did not come from it. Stop rather than run.
+        raise RunTenantError(
+            "The run's payload names no teamspace, so the run was stopped "
+            "rather than run without one."
+        )
     log.info("%s Setting up UserContext with group_id=%s", LABEL, group_id)
     user_token = _text(crew_config.get("user_token"))
     # Fail-closed: a context that does not take effect stops the run.

@@ -349,3 +349,13 @@ class TestConversationalTurn:
         assert result["result"] == "from state"
         engine_flow.kickoff_async.assert_not_awaited()
         close_turn.assert_awaited_once_with(engine_flow, "from state")
+
+
+def test_kickoff_is_the_only_way_to_run_a_backend_flow():
+    """``kickoff_async`` had no production caller and its own copy of the turn
+    steps, so a fix to the path runs actually take could miss it (or land only
+    there). It is gone; ``kickoff`` is the one entry, and the one that carries
+    ``last_outcome`` (``test_kickoff_puts_this_turns_outcome_into_state``)."""
+    assert callable(getattr(BackendFlow, "kickoff", None))
+    for removed in ("kickoff_async", "_execute_async", "_kickoff_sync"):
+        assert not hasattr(BackendFlow, removed), removed

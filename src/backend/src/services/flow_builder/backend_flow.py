@@ -24,11 +24,9 @@ from src.services.execution.run_tenant import apply_run_group_context
 from src.services.flow_builder.backend_flow_steps import (
     flow_result_value,
     log_method_outputs,
-    merge_config_parts,
     merge_flow_config,
     start_method_names,
     unsaved_flow_data,
-    with_cicd_artifacts,
 )
 from src.services.flow_builder.conversation.turn import (
     close_turn_async,
@@ -352,8 +350,8 @@ class BackendFlow:
 
         Planning decides the turn's outcome; the inputs are what put it into
         state as ``last_outcome``, because kickoff merges them AFTER the
-        checkpoint restore (see ``_narrow_to_outcome``). Both kickoff paths
-        start a turn here, so neither can leave the channel behind.
+        checkpoint restore (see ``_narrow_to_outcome``). ``kickoff`` starts
+        every turn here, so no turn can leave the channel behind.
         """
         kickoff_inputs = self._kickoff_inputs()
         state_answer = await self._plan_turn(engine_flow)
@@ -569,94 +567,6 @@ class BackendFlow:
             logger.warning("Could not extract flow_uuid from flow state for checkpoint")
         return flow_uuid
 
-    async def kickoff_async(self) -> Dict[str, Any]:
-        """
-        Async version of kickoff for better performance.
-        Uses CrewAI's native kickoff_async() when available.
-        """
-        logger.info("Kicking off async flow execution for job %s", self._job_id)
-        # CRITICAL: Set group context for multi-tenant isolation before ANY operations
-        self._apply_group_context("kickoff_async")
-        try:
-            await self._start_trace_writer()
-            failure = await self._ensure_flow_data("kickoff_async", "[kickoff_async] ")
-            if failure is not None:
-                return failure
-            # Config data wins over the stored flow (the frontend has the latest).
-            merge_config_parts(cast(Dict[str, Any], self._flow_data), self._config)
-            engine_flow = await self._engine_flow(
-                "Successfully created the flow instance for async execution"
-            )
-            if isinstance(engine_flow, dict):
-                return engine_flow
-            try:
-                return await self._execute_async(engine_flow)
-            except FlowPausedForApprovalException:
-                # Re-raise HITL pause exception so it's handled by flow_runner_service
-                logger.info(
-                    "Re-raising FlowPausedForApprovalException from inner handler"
-                )
-                raise
-            except Exception as exec_error:
-                logger.error(
-                    "Error during async flow execution: %s", exec_error, exc_info=True
-                )
-                return self._failure(str(exec_error))
-        except FlowPausedForApprovalException:
-            # Re-raise HITL pause exception so it's handled by flow_runner_service
-            logger.info("Re-raising FlowPausedForApprovalException from outer handler")
-            raise
-        except Exception as e:
-            logger.error("Error during flow kickoff_async: %s", e, exc_info=True)
-            return self._failure(str(e))
-
-    async def _execute_async(self, engine_flow: CrewAIFlow) -> dict[str, object]:
-        """Run the built flow for ``kickoff_async`` and shape its outcome."""
-        logger.info("Starting async flow execution")
-        logger.info("Flow instance type: %s", type(engine_flow))
-        logger.info("Flow has kickoff_async: %s", hasattr(engine_flow, "kickoff_async"))
-        if hasattr(engine_flow, "kickoff_async"):
-            logger.info("Using CrewAI's native kickoff_async method")
-            logger.info("About to call kickoff_async() on flow instance")
-            # The run's inputs, plus the checkpoint id when resuming.
-            # The engine loads persisted state when 'id' is present.
-            kickoff_inputs, state_answer = await self._prepare_turn(engine_flow)
-            result = await self._run_turn(engine_flow, kickoff_inputs, state_answer)
-            logger.info("kickoff_async() returned: %s", type(result))
-            await self._close_turn(engine_flow, result)
-            log_method_outputs(engine_flow)
-        else:
-            result = self._kickoff_sync(engine_flow)
-
-        logger.info("Flow executed successfully via kickoff_async")
-        logger.info("Processing flow result, type: %s", type(result))
-        result_value = flow_result_value(result)
-        logger.info("Flow result processed, type: %s", type(result_value))
-        result_value = with_cicd_artifacts(engine_flow, result_value)
-        return {
-            "success": True,
-            "result": result_value,
-            "flow_id": self._flow_id,
-            # CrewAI state.id for checkpoint resume
-            "flow_uuid": self._checkpoint_uuid(engine_flow),
-        }
-
-    def _kickoff_sync(self, engine_flow: CrewAIFlow) -> object:
-        """The synchronous ``kickoff()``, for an engine flow without kickoff_async."""
-        logger.info("kickoff_async not available, using synchronous kickoff")
-        logger.info("About to call kickoff() on flow instance")
-        # CRITICAL: Pass restore_uuid as 'id' in inputs for checkpoint resume
-        resume_from_flow_uuid = self._config.get("resume_from_flow_uuid")
-        if resume_from_flow_uuid:
-            logger.info(
-                "Passing id=%s to kickoff for checkpoint resume", resume_from_flow_uuid
-            )
-            result = engine_flow.kickoff(inputs={"id": resume_from_flow_uuid})
-        else:
-            result = engine_flow.kickoff()
-        logger.info("kickoff() returned: %s", type(result))
-        return result
-
     async def kickoff(self) -> Dict[str, Any]:
         """Execute the flow and return the result"""
         logger.info("Kicking off flow execution for job %s", self._job_id)
@@ -708,9 +618,6 @@ class BackendFlow:
         )
         _clear_request_session()
         try:
-            # THE SECOND call site. Both branches are live — which one runs
-            # depends on how the flow was loaded — so a fix applied to one
-            # ships and appears not to work.
             kickoff_inputs, state_answer = await self._prepare_turn(engine_flow)
             flow_result = await self._run_turn(
                 engine_flow, kickoff_inputs, state_answer

@@ -8,6 +8,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from src.core.logger import LoggerManager
+from src.services.execution.run_tenant import apply_run_group_context
 from src.services.tools.tool_factory import ToolFactory
 
 # Initialize logger
@@ -35,27 +36,34 @@ class AgentConfig:
             agent_data: Agent data from the database
             flow_data: Flow data for context (optional)
             repositories: Dictionary of repositories (optional)
-            group_context: Group context for multi-tenant isolation (optional)
+            group_context: The run's group context: its teamspace builds the
+                tools and authenticates them (required)
             crew_tool_configs: Tool configs from crew node data to override agent_data.tool_configs (optional)
 
         Returns:
             Agent: A properly configured CrewAI Agent instance
+
+        Raises:
+            RunTenantError: the run names no teamspace, or its context did
+                not take effect. Raised before the build, so it is never
+                read as "this agent could not be configured".
         """
         if not agent_data:
             logger.warning("No agent data provided for configuration")
             return None
+
+        # Fail-closed, and outside the try below: tool and LLM auth read the
+        # ambient context, so a run with no teamspace stops here instead of
+        # building its tools under another workspace's (or none).
+        group_id = apply_run_group_context(group_context)
 
         try:
             logger.info(f"Configuring agent: {agent_data.name}")
 
             # Build the per-agent ToolFactory (with api_keys_service for DB-backed
             # API keys). Flow-specific: flow has no injected tool_service.
-            factory_config = {}
-            if group_context and getattr(group_context, "primary_group_id", None):
-                factory_config["group_id"] = group_context.primary_group_id
-                logger.info(
-                    f"Creating ToolFactory with group_id: {group_context.primary_group_id}"
-                )
+            factory_config = {"group_id": group_id}
+            logger.info("Creating ToolFactory with group_id: %s", group_id)
 
             tool_factory = None
             try:
@@ -63,9 +71,7 @@ class AgentConfig:
                 from src.services.settings.api_keys import ApiKeysService
 
                 async with routed_scoped_session() as session:
-                    api_keys_service = ApiKeysService(
-                        session, group_id=factory_config.get("group_id")
-                    )
+                    api_keys_service = ApiKeysService(session, group_id=group_id)
                     tool_factory = await ToolFactory.create(
                         config=factory_config, api_keys_service=api_keys_service
                     )
@@ -121,24 +127,8 @@ class AgentConfig:
                     "tool_configs": effective_tool_configs,
                     "name": agent_data.name,
                     "role": agent_data.role,
+                    "group_id": group_id,
                 }
-                if group_context:
-                    if getattr(group_context, "primary_group_id", None):
-                        mcp_config["group_id"] = group_context.primary_group_id
-                    elif getattr(group_context, "group_ids", None):
-                        mcp_config["group_id"] = group_context.group_ids[0]
-                    else:
-                        mcp_config["group_id"] = group_context
-                elif getattr(agent_data, "group_id", None):
-                    mcp_config["group_id"] = agent_data.group_id
-
-            # Keep UserContext in sync for any downstream consumers. Fail-closed:
-            # tool and LLM auth read it, so a context that does not apply stops
-            # the agent build instead of leaving another one in place.
-            if group_context:
-                from src.services.execution.run_tenant import apply_run_group_context
-
-                apply_run_group_context(group_context)
 
             # Resolve tools + build the agent via the SINGLE shared orchestrator
             # (the same one the crew path uses). Flow supplies its factory + the
@@ -146,11 +136,6 @@ class AgentConfig:
             from src.services.execution.kernel.agent_tools import build_agent_with_tools
 
             spec = AgentConfig._agent_data_to_spec(agent_data)
-            group_id = (
-                getattr(group_context, "primary_group_id", None)
-                if group_context
-                else None
-            ) or "default"
             agent = await build_agent_with_tools(
                 spec,
                 group_id=group_id,

@@ -9,6 +9,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from src.services.flow_builder.modules.agent_adapter import AgentConfig
+from src.utils.user_context import GroupContext
+
+#: The run's teamspace: a flow agent is never built without one.
+_RUN = GroupContext(group_ids=["group-1"])
 
 
 @pytest.fixture
@@ -94,7 +98,9 @@ class TestAgentConfig:
             new_callable=AsyncMock,
             return_value=mock_agent_instance,
         ) as mock_build:
-            result = await AgentConfig.configure_agent_and_tools(mock_agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                mock_agent_data, group_context=_RUN
+            )
 
         assert result == mock_agent_instance
         mock_tool_factory.initialize.assert_called_once()
@@ -118,6 +124,7 @@ class TestAgentConfig:
         ) as mock_build:
             await AgentConfig.configure_agent_and_tools(
                 mock_agent_data,
+                group_context=_RUN,
                 crew_tool_configs={"MCP_SERVERS": [{"name": "srv"}]},
             )
 
@@ -146,6 +153,7 @@ class TestAgentConfig:
         ) as mock_build:
             await AgentConfig.configure_agent_and_tools(
                 mock_agent_data,
+                group_context=_RUN,
                 crew_tool_configs={"86": {"workspace_id": "crewWS"}},
             )
 
@@ -168,7 +176,7 @@ class TestAgentConfig:
             return_value=MagicMock(),
         ) as mock_build:
             await AgentConfig.configure_agent_and_tools(
-                mock_agent_data, crew_tool_configs=None
+                mock_agent_data, group_context=_RUN, crew_tool_configs=None
             )
 
         assert mock_build.call_args.kwargs["tool_configs"] == {
@@ -196,7 +204,9 @@ class TestAgentConfig:
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ):
-            result = await AgentConfig.configure_agent_and_tools(mock_agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                mock_agent_data, group_context=_RUN
+            )
 
         assert result is not None
         mock_tool_factory.initialize.assert_called_once()
@@ -224,7 +234,7 @@ class TestAgentConfig:
             return_value=MagicMock(),
         ):
             result = await AgentConfig.configure_agent_and_tools(
-                agent_data, mock_flow_data
+                agent_data, mock_flow_data, group_context=_RUN
             )
 
         assert result is not None
@@ -237,7 +247,9 @@ class TestAgentConfig:
         """Test agent configuration with exception."""
         mock_tool_factory_class.side_effect = Exception("Configuration error")
 
-        result = await AgentConfig.configure_agent_and_tools(mock_agent_data)
+        result = await AgentConfig.configure_agent_and_tools(
+            mock_agent_data, group_context=_RUN
+        )
 
         assert result is None
 
@@ -299,7 +311,9 @@ class TestAgentConfig:
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ):
-            result = await AgentConfig.configure_agent_and_tools(agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                agent_data, group_context=_RUN
+            )
 
         assert result is not None
 
@@ -323,7 +337,9 @@ class TestAgentConfig:
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ):
-            result = await AgentConfig.configure_agent_and_tools(agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                agent_data, group_context=_RUN
+            )
 
         assert result is not None
 
@@ -352,7 +368,9 @@ class TestAgentConfig:
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ):
-            result = await AgentConfig.configure_agent_and_tools(agent_data, flow_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                agent_data, flow_data, group_context=_RUN
+            )
 
         assert result is not None
 
@@ -398,7 +416,9 @@ class TestAgentConfigIntegration:
             new_callable=AsyncMock,
             return_value=mock_agent_instance,
         ) as mock_build:
-            result = await AgentConfig.configure_agent_and_tools(agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                agent_data, group_context=_RUN
+            )
 
         assert result == mock_agent_instance
         mock_tool_factory.initialize.assert_called_once()
@@ -444,7 +464,9 @@ class TestAgentConfigIntegration:
             new_callable=AsyncMock,
             return_value=mock_agent_instance,
         ) as mock_build:
-            result = await AgentConfig.configure_agent_and_tools(agent_data)
+            result = await AgentConfig.configure_agent_and_tools(
+                agent_data, group_context=_RUN
+            )
 
         assert result == mock_agent_instance
         mock_build.assert_called_once()

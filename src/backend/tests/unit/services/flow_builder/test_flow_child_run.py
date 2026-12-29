@@ -66,10 +66,11 @@ class TestAdoptGroupContext:
         user_context.set_group_context.assert_called_once_with(context)
         user_context.set_user_token.assert_called_once_with("tok")
 
-    def test_no_context_sets_nothing(self):
+    def test_no_context_stops_the_run_and_sets_nothing(self):
         user_context = MagicMock()
         with patch("src.utils.user_context.UserContext", user_context):
-            assert flow_child_run.adopt_group_context(None, {}, MagicMock()) is None
+            with pytest.raises(RunTenantError, match="no teamspace"):
+                flow_child_run.adopt_group_context(None, {}, MagicMock())
         user_context.set_group_context.assert_not_called()
 
     def test_a_context_that_did_not_stick_stops_the_run(self):

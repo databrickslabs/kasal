@@ -14,6 +14,8 @@ from collections.abc import Sequence
 from multiprocessing.process import BaseProcess
 from multiprocessing.queues import Queue
 
+from src.services.execution.run_tenant import require_run_group_id
+
 logger = logging.getLogger(__name__)
 
 #: Exit codes of a run that was stopped: SIGTERM, SIGKILL, or ``None`` when a
@@ -29,39 +31,21 @@ def stamp_run_identity(
     SECURITY: ``group_id`` is REQUIRED for multi-tenant isolation in the
     subprocess; the authentication chain (OBO → SPN → PAT) in
     ``databricks_auth.py`` reads ``user_token`` from here. ``execution_id``
-    scopes short-term memory to this run, so it is written even without a
-    group context.
+    scopes short-term memory to this run.
+
+    Raises:
+        RunTenantError: the context names no teamspace. The parent refuses
+            such a run before admission (``refuse_tenantless_run``), so this
+            only fires if a caller skipped that check.
     """
-    if not group_context:
-        logger.error(
-            "[ProcessCrewExecutor] SECURITY: No group_context provided - multi-tenant isolation will fail"
-        )
-    elif isinstance(crew_config, dict):
-        _stamp_group_context(crew_config, group_context, execution_id)
-    else:
+    if not isinstance(crew_config, dict):
         logger.warning(
             "[ProcessCrewExecutor] Cannot add user_token/group_id to crew_config - not a dict"
         )
-
-    if isinstance(crew_config, dict) and "execution_id" not in crew_config:
-        crew_config["execution_id"] = execution_id
-        logger.info(
-            "[ProcessCrewExecutor] Added execution_id to crew_config (fallback): %s",
-            execution_id,
-        )
-
-
-def _stamp_group_context(
-    crew_config: dict[str, object], group_context: object, execution_id: str
-) -> None:
-    group_id = getattr(group_context, "primary_group_id", None)
-    if group_id:
-        crew_config["group_id"] = group_id
-        logger.info("[ProcessCrewExecutor] Added group_id to crew_config: %s", group_id)
-    else:
-        logger.error(
-            "[ProcessCrewExecutor] SECURITY: No group_id in group_context - multi-tenant isolation may fail"
-        )
+        return
+    group_id = require_run_group_id(group_context)
+    crew_config["group_id"] = group_id
+    logger.info("[ProcessCrewExecutor] Added group_id to crew_config: %s", group_id)
 
     # Optional: the OBO credential databricks_auth.py prefers.
     user_token = getattr(group_context, "access_token", None)

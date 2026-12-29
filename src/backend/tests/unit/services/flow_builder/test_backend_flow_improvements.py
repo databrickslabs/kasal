@@ -2,7 +2,6 @@
 Unit tests for BackendFlow improvements.
 
 Tests for new features added to BackendFlow:
-- kickoff_async() method
 - plot() visualization
 - Tracing support
 """
@@ -33,7 +32,7 @@ class MockCrewAIFlow:
     def kickoff(self):
         return {"raw": "sync result", "token_usage": "100 tokens"}
 
-    async def kickoff_async(self):
+    async def kickoff_async(self, inputs=None):
         if not self._has_kickoff_async:
             raise AttributeError("kickoff_async not available")
         return self._kickoff_async_result
@@ -57,146 +56,6 @@ def mock_flow_data():
             "startingPoints": [{"crewId": "crew1", "crewName": "Test Crew"}]
         },
     }
-
-
-class TestKickoffAsync:
-    """Tests for BackendFlow.kickoff_async() method."""
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_with_native_support(self, mock_flow_data):
-        """Test kickoff_async when CrewAI supports it natively."""
-        flow = BackendFlow(job_id="test-job-123", flow_id=uuid.uuid4())
-        flow._flow_data = mock_flow_data
-        flow._config = {"callbacks": {}}
-
-        mock_crewai_flow = MockCrewAIFlow(has_kickoff_async=True)
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.return_value = mock_crewai_flow
-
-            result = await flow.kickoff_async()
-
-            assert result["success"] is True
-            assert "result" in result
-            assert result["flow_id"] == flow._flow_id
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_fallback_to_sync(self, mock_flow_data):
-        """Test kickoff_async falls back to sync when async not available."""
-        flow = BackendFlow(job_id="test-job-123")
-        flow._flow_data = mock_flow_data
-        flow._config = {"callbacks": {}}
-
-        # Create mock without kickoff_async using spec
-        mock_crewai_flow = Mock(spec=["kickoff", "starting_point_test"])
-        mock_crewai_flow.kickoff.return_value = {"raw": "sync fallback"}
-        mock_crewai_flow.starting_point_test = Mock()
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.return_value = mock_crewai_flow
-
-            result = await flow.kickoff_async()
-
-            assert result["success"] is True
-            mock_crewai_flow.kickoff.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_with_dict_result(self, mock_flow_data):
-        """Test kickoff_async with dict result."""
-        flow = BackendFlow(job_id="test-job")
-        flow._flow_data = mock_flow_data
-        flow._config = {"callbacks": {}}
-
-        # Use MockCrewAIFlow which properly supports dir() inspection
-        mock_crewai_flow = MockCrewAIFlow(has_kickoff_async=True)
-        mock_crewai_flow._kickoff_async_result = {"key": "value"}
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.return_value = mock_crewai_flow
-
-            result = await flow.kickoff_async()
-
-            assert result["success"] is True
-            assert result["result"] == {"key": "value"}
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_handles_execution_error(self, mock_flow_data):
-        """Test kickoff_async handles execution errors."""
-        flow = BackendFlow(job_id="test-job")
-        flow._flow_data = mock_flow_data
-        flow._config = {"callbacks": {}}
-
-        mock_crewai_flow = Mock()
-        mock_crewai_flow.kickoff_async = AsyncMock(
-            side_effect=Exception("Execution failed")
-        )
-        mock_crewai_flow.starting_point_test = Mock()
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.return_value = mock_crewai_flow
-
-            result = await flow.kickoff_async()
-
-            assert result["success"] is False
-            assert "error" in result
-            assert "Execution failed" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_handles_flow_creation_error(self):
-        """Test kickoff_async handles flow creation errors."""
-        flow = BackendFlow(job_id="test-job", flow_id=uuid.uuid4())
-        flow._config = {"callbacks": {}}
-        # Set flow data to skip the load phase
-        flow._flow_data = {"nodes": [{"id": "test"}], "edges": []}
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.side_effect = Exception("Flow creation failed")
-
-            result = await flow.kickoff_async()
-
-            assert result["success"] is False
-            assert "error" in result
-            assert "Failed to create CrewAI flow" in result["error"]
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_loads_flow_data(self):
-        """Test kickoff_async loads flow data if not present."""
-        flow = BackendFlow(job_id="test-job", flow_id=uuid.uuid4())
-        mock_flow_repo = Mock()
-        mock_flow_repo.get = AsyncMock(
-            return_value=Mock(
-                id=uuid.uuid4(),
-                name="Test",
-                crew_id=1,
-                nodes=[],
-                edges=[],
-                flow_config={},
-            )
-        )
-        flow._repositories = {"flow": mock_flow_repo}
-
-        mock_crewai_flow = MockCrewAIFlow()
-
-        with patch.object(flow, "flow", new_callable=AsyncMock) as mock_flow_method:
-            mock_flow_method.return_value = mock_crewai_flow
-
-            result = await flow.kickoff_async()
-
-            # load_flow should have been called through the flow() method
-            assert result["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_kickoff_async_handles_flow_data_load_error(self):
-        """Test kickoff_async handles errors when loading flow data."""
-        flow = BackendFlow(job_id="test-job", flow_id=uuid.uuid4())
-        mock_flow_repo = Mock()
-        mock_flow_repo.get = AsyncMock(side_effect=Exception("Load failed"))
-        flow._repositories = {"flow": mock_flow_repo}
-
-        result = await flow.kickoff_async()
-
-        assert result["success"] is False
-        assert "Failed to load flow data" in result["error"]
 
 
 class TestPlot:
@@ -288,7 +147,7 @@ class TestTracing:
             mock_flow_method.return_value = mock_crewai_flow
             MockLogWriterTask.ensure_writer_started = AsyncMock()
 
-            await flow.kickoff_async()
+            await flow.kickoff()
 
             # Should start trace writer
             MockLogWriterTask.ensure_writer_started.assert_called_once()
@@ -338,7 +197,7 @@ class TestTracing:
                 side_effect=Exception("Trace error")
             )
 
-            result = await flow.kickoff_async()
+            result = await flow.kickoff()
 
             # Should still succeed despite trace error
             assert result["success"] is True
@@ -362,7 +221,7 @@ class TestTracing:
             mock_flow_method.return_value = mock_crewai_flow
             MockLogWriterTask.ensure_writer_started = AsyncMock()
 
-            await flow.kickoff_async()
+            await flow.kickoff()
 
             # Should NOT start trace writer when disabled
             MockLogWriterTask.ensure_writer_started.assert_not_called()

@@ -258,13 +258,14 @@ class TestPrepareFailureReason:
 
 
 class TestAdoptCrewGroupContext:
-    def test_no_group_id_sets_nothing_and_says_so(self):
-        log = MagicMock()
+    def test_no_group_id_stops_the_run_and_sets_nothing(self):
+        from src.services.execution.run_tenant import RunTenantError
+
         user_context = MagicMock()
         with patch("src.utils.user_context.UserContext", user_context):
-            crew_child_run.adopt_crew_group_context({}, None, log)
+            with pytest.raises(RunTenantError, match="no teamspace"):
+                crew_child_run.adopt_crew_group_context({}, None, MagicMock())
         user_context.set_group_context.assert_not_called()
-        assert "SECURITY" in log.error.call_args.args[0]
 
     def test_the_token_reaches_the_llm_callback_threads(self):
         user_context = MagicMock()

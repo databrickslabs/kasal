@@ -108,6 +108,7 @@ from src.services.execution.run_admission import (
     stopped_while_queued,
 )
 from src.services.execution.run_shutdown import track_current_task
+from src.services.execution.run_tenant import refuse_tenantless_run
 from src.services.execution.run_wait import collect_result, run_deadline
 
 logger = logging.getLogger(__name__)
@@ -350,6 +351,12 @@ class ProcessCrewExecutor:
         """
         # The teardown waits for this run's own log write before the database closes.
         track_current_task()
+        # No teamspace: FAILED before it takes a slot, and nothing is spawned.
+        refusal = refuse_tenantless_run(
+            execution_id, group_context, "[ProcessCrewExecutor]"
+        )
+        if refusal is not None:
+            return refusal
         try:
             async with run_admission.slot(
                 execution_id, "crew", **queue_status_callbacks(execution_id)
@@ -376,6 +383,11 @@ class ProcessCrewExecutor:
         logger.info(
             f"[DEBUG_MLFLOW] crew_config keys: {list(crew_config.keys()) if isinstance(crew_config, dict) else 'not-dict'}"
         )
+
+        # The payload carries the run's tenant, user token and execution id;
+        # group_id is REQUIRED for multi-tenant isolation in the subprocess.
+        # Stamped before any queue exists, so a refusal here leaks nothing.
+        stamp_run_identity(crew_config, group_context, execution_id)
 
         self._metrics["total_executions"] += 1
         self._metrics["active_executions"] += 1
@@ -406,10 +418,6 @@ class ProcessCrewExecutor:
         # - execution_trace: Taps into CrewAI event bus for structured events
         # - execution_logs: Captures raw subprocess logs (crew.log, stdout)
         # DO NOT mix their implementations!
-
-        # The payload carries the run's tenant, user token and execution id;
-        # group_id is REQUIRED for multi-tenant isolation in the subprocess.
-        stamp_run_identity(crew_config, group_context, execution_id)
 
         # CRITICAL: Set KASAL_EXECUTION_ID in parent BEFORE spawning
         # This ensures the child process inherits it and psutil can see it

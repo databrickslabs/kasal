@@ -5,7 +5,7 @@ import sys
 from io import StringIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from .support import run_on_mocked_loop, std_stream_patches
+from .support import RUN_GROUP, run_on_mocked_loop, std_stream_patches
 
 
 class TestRunFlowInProcess:
@@ -167,7 +167,12 @@ class TestRunFlowInProcess:
                 MagicMock(),
             ),
         ):
-            assert "init" in run_flow_in_process("e1", {"k": "v"})["error"]
+            assert (
+                "init"
+                in run_flow_in_process("e1", {"k": "v"}, group_context=RUN_GROUP)[
+                    "error"
+                ]
+            )
 
     def test_pending_tasks(self):
         from src.services.flow_builder.process_executor import run_flow_in_process
@@ -207,7 +212,7 @@ class TestRunFlowInProcess:
                 MagicMock(),
             ),
         ):
-            run_flow_in_process("e1", {"k": "v"})
+            run_flow_in_process("e1", {"k": "v"}, group_context=RUN_GROUP)
         t.cancel.assert_called_once()
 
     def test_stdout(self):
@@ -248,7 +253,10 @@ class TestRunFlowInProcess:
                 MagicMock(),
             ),
         ):
-            assert run_flow_in_process("e1", {"k": "v"})["status"] == "COMPLETED"
+            assert (
+                run_flow_in_process("e1", {"k": "v"}, group_context=RUN_GROUP)["status"]
+                == "COMPLETED"
+            )
 
     def test_inner_raw_empty(self):
         i = MagicMock()

@@ -592,8 +592,9 @@ class FlowBuilder:
             DynamicFlow = with_persistence(DynamicFlow, group_id)
 
         # State restoration happens at kickoff, when 'id' is passed in inputs
-        # (backend_flow.py kickoff_async passes inputs={"id": restore_uuid}); the
-        # persistence loads the state for that id.
+        # (BackendFlow.kickoff passes inputs={"id": restore_uuid}, built by
+        # flow_run_inputs.kickoff_inputs); the persistence loads the state for
+        # that id.
         if restore_uuid and settings.persistence_enabled:
             logger.info(
                 "Flow will resume from checkpoint %s when kickoff is called with id "

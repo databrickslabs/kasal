@@ -3,7 +3,7 @@
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from .support import FakeQueue, run_on_mocked_loop, std_stream_patches
+from .support import RUN_GROUP, FakeQueue, run_on_mocked_loop, std_stream_patches
 
 
 class TestRunFlowInProcessEdgeCases:
@@ -52,7 +52,7 @@ class TestRunFlowInProcessEdgeCases:
                     mock_settings,
                 ),
             ):
-                r = run_flow_in_process("e1", {"k": "v"})
+                r = run_flow_in_process("e1", {"k": "v"}, group_context=RUN_GROUP)
             assert r["status"] == "COMPLETED"
         finally:
             os.environ["DATABASE_TYPE"] = old_db_type or "sqlite"
@@ -101,7 +101,7 @@ class TestRunFlowInProcessEdgeCases:
                 MagicMock(),
             ),
         ):
-            r = run_flow_in_process("e1", {"k": "v"})
+            r = run_flow_in_process("e1", {"k": "v"}, group_context=RUN_GROUP)
         assert r["status"] == "COMPLETED"
 
 
@@ -157,7 +157,7 @@ class TestOtelBranches:
             r = run_flow_in_process(
                 "exec1",
                 {"k": "v"},
-                group_context=None,
+                group_context=RUN_GROUP,
             )
         assert r["status"] == "COMPLETED"
 
@@ -237,7 +237,7 @@ class TestCleanupBranches:
             r = run_flow_in_process(
                 "exec1",
                 {"k": "v"},
-                group_context=None,
+                group_context=RUN_GROUP,
             )
         assert r["status"] == "COMPLETED"
 
@@ -296,7 +296,7 @@ class TestCleanupBranches:
             r = run_flow_in_process(
                 "exec1",
                 {"k": "v"},
-                group_context=None,
+                group_context=RUN_GROUP,
             )
         assert r["status"] == "COMPLETED"
 

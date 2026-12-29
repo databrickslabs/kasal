@@ -164,6 +164,7 @@ class TestProcessCrewExecutorRunCrewIsolated:
         execution_id = "test-execution-id"
         crew_config = {"agents": [], "tasks": []}
         group_context = Mock()
+        group_context.primary_group_id = "grp-test"
 
         initial_total = self.executor._metrics.get("total_executions", 0)
         self._setup_ctx_mocks(

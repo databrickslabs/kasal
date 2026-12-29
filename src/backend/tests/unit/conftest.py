@@ -62,6 +62,38 @@ def restore_shutdown_flag():
         module._closing = before
 
 
+_OTEL_CONFIG = "src.services.otel_tracing.otel_config"
+
+
+@pytest.fixture(autouse=True)
+def shut_down_run_tracer_providers():
+    """Shut down the tracer provider a test's in-process run left running.
+
+    A run's pipeline (``install_run_tracer_provider``) is a TracerProvider whose
+    batched DB exporter writes from its own thread, and it becomes the
+    process-global provider. Only the run's ``shutdown_provider()`` stops it, and
+    the executor tests that drive a run in-process patch that out. The provider
+    then outlived the test for the rest of the xdist worker: every later test's
+    spans were written to the shared SQLite connection from that thread, under
+    the first run's job id, in the middle of whatever the later test was doing.
+
+    Reads the module from ``sys.modules`` for the same reason as the hook lists.
+    """
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    before = trace.get_tracer_provider()
+    yield
+    left = [trace.get_tracer_provider()]
+    module = sys.modules.get(_OTEL_CONFIG)
+    if module is not None and hasattr(module, "_active_provider"):
+        left.append(module._active_provider)
+        module._active_provider = None
+    for provider in {id(p): p for p in left if p is not before}.values():
+        if isinstance(provider, TracerProvider):
+            provider.shutdown()
+
+
 #: The real ``EncryptionUtils.get_key_directory``, while the session swaps it.
 _REAL_KEY_DIRECTORY = {}
 

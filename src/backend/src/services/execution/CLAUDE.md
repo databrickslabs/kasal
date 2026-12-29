@@ -83,7 +83,13 @@ goes for the run's teamspace: both children and `BackendFlow` apply it through
 `run_tenant.apply_run_group_context`, which raises `RunTenantError` when the
 context names no teamspace or does not take effect. LLM and PAT auth read that
 ambient context, so a swallowed failure would let the run carry on under
-whatever context the interpreter already held. The run's
+whatever context the interpreter already held. A run handed no teamspace at
+all never starts: both parents (`run_crew_isolated`, `run_flow_isolated`) ask
+`run_tenant.refuse_tenantless_run` before they take a run slot, so the run ends
+FAILED with no queue or subprocess created, and both children raise
+`RunTenantError` should such a payload reach them anyway. A flow agent's tools
+are built for the run's group id (`flow_builder/modules/agent_adapter.py`,
+before its broad `except`); there is no `"default"` group to fall back to. The run's
 router session is held as a context manager
 (`asynccontextmanager(get_smart_db_session)()`) around the build and the run
 only, so its commit (or rollback) and close happen before the outcome is

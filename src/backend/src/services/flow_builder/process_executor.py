@@ -99,6 +99,10 @@ from src.services.execution.run_admission import (
     stopped_while_queued,
 )
 from src.services.execution.run_shutdown import track_current_task
+from src.services.execution.run_tenant import (
+    refuse_tenantless_run,
+    require_run_group_id,
+)
 from src.services.execution.run_wait import (
     collect_result,
     flush_queues_before_exit,
@@ -206,6 +210,32 @@ def run_flow_in_process(
         close_child_process(
             captured_output, original_stdout, original_stderr, run_logger
         )
+
+
+def _stamp_flow_identity(
+    flow_config: dict[str, object], group_context: object, execution_id: str
+) -> None:
+    """Write the run's tenant, user token and execution id into its payload.
+
+    SECURITY: ``group_id`` is REQUIRED for multi-tenant isolation in the
+    subprocess; ``user_token`` is the OBO credential ``databricks_auth.py``
+    prefers; ``execution_id`` scopes short-term memory to this run.
+
+    Raises:
+        RunTenantError: the context names no teamspace. ``run_flow_isolated``
+            refuses such a run before admission, so this only fires if a
+            caller skipped that check.
+    """
+    group_id = require_run_group_id(group_context)
+    flow_config["group_id"] = group_id
+    logger.info("[ProcessFlowExecutor] Added group_id to flow_config: %s", group_id)
+    user_token = getattr(group_context, "access_token", None)
+    if user_token:
+        flow_config["user_token"] = user_token
+        logger.info(
+            "[ProcessFlowExecutor] Added user_token to flow_config for OBO authentication"
+        )
+    flow_config["execution_id"] = execution_id
 
 
 class ProcessFlowExecutor:
@@ -365,6 +395,12 @@ class ProcessFlowExecutor:
         logger.info(f"[ProcessFlowExecutor] run_flow_isolated for {execution_id}")
         # The teardown waits for this run's own log write before the database closes.
         track_current_task()
+        # No teamspace: FAILED before it takes a slot, and nothing is spawned.
+        refusal = refuse_tenantless_run(
+            execution_id, group_context, "[ProcessFlowExecutor]"
+        )
+        if refusal is not None:
+            return refusal
         takes_over = relaunches_same_execution(flow_config, execution_id)
         try:
             async with run_admission.slot(
@@ -389,42 +425,17 @@ class ProcessFlowExecutor:
         timeout: Optional[float],
     ) -> Dict[str, Any]:
         """Spawn and supervise one flow run that holds a run slot."""
+        # The payload carries the run's tenant, user token and execution id.
+        # Stamped before any queue exists, so a refusal here leaks nothing.
+        if isinstance(flow_config, dict):
+            _stamp_flow_identity(flow_config, group_context, execution_id)
+
         self._metrics["total_executions"] += 1
         self._metrics["active_executions"] += 1
 
         # Use multiprocessing.Queue to get results from the subprocess
         result_queue = self._ctx.Queue()
         log_queue = self._ctx.Queue()
-
-        # Pass group_context data to flow_config for subprocess execution
-        if group_context:
-            if isinstance(flow_config, dict):
-                if (
-                    hasattr(group_context, "primary_group_id")
-                    and group_context.primary_group_id
-                ):
-                    flow_config["group_id"] = group_context.primary_group_id
-                    logger.info(
-                        f"[ProcessFlowExecutor] Added group_id to flow_config: {group_context.primary_group_id}"
-                    )
-                else:
-                    logger.error(
-                        "[ProcessFlowExecutor] SECURITY: No group_id in group_context - multi-tenant isolation may fail"
-                    )
-
-                # Add user token if available
-                if (
-                    hasattr(group_context, "access_token")
-                    and group_context.access_token
-                ):
-                    flow_config["user_token"] = group_context.access_token
-                    logger.info(
-                        "[ProcessFlowExecutor] Added user_token to flow_config for OBO authentication"
-                    )
-
-        # execution_id scopes short-term memory to this run: CRITICAL, always set.
-        if isinstance(flow_config, dict):
-            flow_config["execution_id"] = execution_id
 
         # CRITICAL: Set KASAL_EXECUTION_ID in parent BEFORE spawning
         # This ensures the child process inherits it and psutil can see it

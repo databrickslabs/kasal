@@ -148,36 +148,17 @@ class TestRunCrewIsolatedErrorPaths:
         assert executor._metrics["active_executions"] <= initial_active
 
     @pytest.mark.asyncio
-    async def test_execution_id_fallback_added_when_no_group_context(self):
-        """execution_id is added to crew_config even without group_context."""
+    async def test_no_group_context_is_refused_and_nothing_is_spawned(self):
+        """No group_context: FAILED, nothing stamped, no process or queue made."""
         executor = _make_executor()
-
-        mock_process = MagicMock()
-        mock_process.pid = 77
-        mock_process.start = MagicMock()
-        mock_process.join = MagicMock()
-        mock_process.is_alive = MagicMock(return_value=False)
-        mock_process.exitcode = 0
-
-        mock_q = MagicMock()
-        mock_q.empty = MagicMock(return_value=True)
-        mock_log_q = MagicMock()
-        executor._ctx.Queue = MagicMock(side_effect=[mock_q, mock_log_q])
-        executor._ctx.Process = MagicMock(return_value=mock_process)
-
         crew_config = {"agents": []}
 
-        with (
-            patch(
-                "src.db.database_router.is_lakebase_enabled",
-                new_callable=AsyncMock,
-                return_value=False,
-            ),
-            patch.object(executor, "_process_log_queue", new_callable=AsyncMock),
-        ):
-            await executor.run_crew_isolated("exec-noctx", crew_config, None)
+        result = await executor.run_crew_isolated("exec-noctx", crew_config, None)
 
-        assert crew_config.get("execution_id") == "exec-noctx"
+        assert result["status"] == "FAILED"
+        assert "execution_id" not in crew_config
+        executor._ctx.Process.assert_not_called()
+        executor._ctx.Queue.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

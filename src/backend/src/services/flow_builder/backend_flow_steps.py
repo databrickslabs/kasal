@@ -1,12 +1,11 @@
 """The steps of a ``BackendFlow`` kickoff that need nothing from the instance.
 
-``BackendFlow.kickoff`` (the run path) and ``BackendFlow.kickoff_async`` share
-them: the data an unsaved flow runs from, the config that wins over the stored
-flow, the methods that start it, what each method returned, and the value a
-finished flow hands back.
+``BackendFlow.kickoff`` (the run path) uses them: the data an unsaved flow runs
+from, the config that wins over the stored flow, the methods that start it, what
+each method returned, and the value a finished flow hands back. The CI/CD
+artifacts of every crew are added in the parent (``cicd_artifacts``).
 """
 
-import json
 from collections.abc import Mapping, MutableMapping, Sized
 from typing import Optional
 
@@ -48,26 +47,6 @@ def unsaved_flow_data(
         "%sSuccessfully populated _flow_data from config for unsaved flow", log_prefix
     )
     return data
-
-
-def merge_config_parts(
-    flow_data: MutableMapping[str, object], config: Mapping[str, object]
-) -> None:
-    """Each of flow_config, nodes and edges the config carries wins (kickoff_async)."""
-    if "flow_config" in config:
-        logger.info(
-            "[kickoff_async] Using flow_config from self._config (has latest updates)"
-        )
-        flow_data["flow_config"] = config["flow_config"]
-    if "nodes" in config:
-        flow_data["nodes"] = config["nodes"]
-    if "edges" in config:
-        edges = config["edges"]
-        flow_data["edges"] = edges
-        logger.info(
-            "[kickoff_async] Merged %d edges from config",
-            len(edges) if isinstance(edges, Sized) else 0,
-        )
 
 
 def merge_flow_config(
@@ -167,53 +146,3 @@ def flow_result_value(result: object) -> object:
         return vars(result)
     logger.info("Used string fallback for flow result conversion")
     return str(result)
-
-
-def with_cicd_artifacts(engine_flow: object, result_value: object) -> object:
-    """``result_value`` with every crew's CI/CD artifacts under ``_cicd_all``.
-
-    The crews accumulate ``cicd_download_url`` entries into
-    ``state['_cicd_artifacts']`` as the flow runs; ShowResult shows a download
-    button per artifact (Genie Space + Dashboard), not just the last crew's.
-    """
-    artifacts = _state_artifacts(engine_flow)
-    if not artifacts:
-        logger.info("[BackendFlow] No CI/CD artifacts found in flow state.")
-        return result_value
-    try:
-        if isinstance(result_value, dict):
-            result_value["_cicd_all"] = artifacts
-        elif isinstance(result_value, str):
-            result_value = _json_with_artifacts(result_value, artifacts)
-    except (TypeError, ValueError) as exc:
-        # An artifact that does not serialize to JSON.
-        logger.warning("[BackendFlow] CI/CD artifact injection failed: %s", exc)
-        return result_value
-    logger.info(
-        "[BackendFlow] Injected %d CI/CD artifacts into flow result: %s",
-        len(artifacts),
-        [a.get("cicd_type") if isinstance(a, dict) else None for a in artifacts],
-    )
-    return result_value
-
-
-def _state_artifacts(engine_flow: object) -> list[object]:
-    """The artifacts the flow state accumulated, or ``[]``."""
-    state = getattr(engine_flow, "state", None)
-    getter = getattr(state, "get", None)
-    if not callable(getter):
-        return []
-    artifacts = getter("_cicd_artifacts")
-    return artifacts if isinstance(artifacts, list) else []
-
-
-def _json_with_artifacts(text: str, artifacts: list[object]) -> str:
-    """A JSON result with ``_cicd_all`` added; any other text wrapped as ``_result``."""
-    try:
-        parsed: object = json.loads(text)
-    except ValueError:
-        parsed = None
-    if isinstance(parsed, dict):
-        parsed["_cicd_all"] = artifacts
-        return json.dumps(parsed, indent=2)
-    return json.dumps({"_result": text, "_cicd_all": artifacts}, indent=2)

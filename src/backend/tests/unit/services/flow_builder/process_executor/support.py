@@ -4,6 +4,11 @@ import sys
 from io import StringIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.utils.user_context import GroupContext
+
+#: The run's teamspace: the child refuses a run handed none.
+RUN_GROUP = GroupContext(group_ids=["group-1"])
+
 
 class FakeProcess:
     def __init__(self, exitcode=0, alive=False, pid=99999):
@@ -76,7 +81,7 @@ def std_stream_patches():
     }
 
 
-def run_on_mocked_loop(flow_result, flow_config=None, group_context=None):
+def run_on_mocked_loop(flow_result, flow_config=None, group_context=RUN_GROUP):
     """run_flow_in_process with a mocked event loop that returns ``flow_result``."""
     from src.services.flow_builder.process_executor import run_flow_in_process
 

@@ -30,7 +30,16 @@ def _free_port():
 
 @pytest.fixture(scope="module")
 def mcp_server():
-    """A real streamable-HTTP MCP server, in a background thread."""
+    """A real streamable-HTTP MCP server, in a background thread.
+
+    The fixture builds the uvicorn server itself (what ``FastMCP.run`` does
+    for streamable HTTP) so it can stop it. A server left running keeps its
+    event loop ticking on ``asyncio.sleep`` in that thread for the rest of the
+    worker, so a later test that patches ``asyncio.sleep`` patched this loop's
+    too: one saw 1,687 sleeps where it expected 2, and another's fake sleep
+    raised into this loop and shut the server down mid-test.
+    """
+    import uvicorn
     from mcp.server.fastmcp import FastMCP
 
     port = _free_port()
@@ -46,9 +55,15 @@ def mcp_server():
         """Always fails."""
         raise RuntimeError("tool blew up")
 
-    thread = threading.Thread(
-        target=lambda: server.run(transport="streamable-http"), daemon=True
+    http = uvicorn.Server(
+        uvicorn.Config(
+            server.streamable_http_app(),
+            host="127.0.0.1",
+            port=port,
+            log_level=server.settings.log_level.lower(),
+        )
     )
+    thread = threading.Thread(target=http.run, daemon=True)
     thread.start()
 
     deadline = time.time() + 20
@@ -60,7 +75,10 @@ def mcp_server():
             time.sleep(0.1)
     else:  # pragma: no cover - only on a broken environment
         pytest.fail("the test MCP server never came up")
-    return f"http://127.0.0.1:{port}/mcp"
+    yield f"http://127.0.0.1:{port}/mcp"
+    http.should_exit = True
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "the test MCP server did not stop"
 
 
 @pytest.fixture

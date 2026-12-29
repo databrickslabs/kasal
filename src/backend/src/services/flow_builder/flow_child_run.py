@@ -69,19 +69,27 @@ def adopt_group_context(
     group_context: Optional[GroupContext],
     flow_config: dict[str, object],
     log: logging.Logger,
-) -> Optional[str]:
+) -> str:
     """Carry the run's tenant into this interpreter; return its group id.
 
     ContextVars do not cross processes, so the group context (and the OBO
-    token, when the run has one) is set again here. A context that names no
-    teamspace, or does not take effect, stops the run (``RunTenantError``):
-    authentication reads it, so carrying on would use whatever was there.
+    token, when the run has one) is set again here. No context, one that
+    names no teamspace, or one that does not take effect stops the run
+    (``RunTenantError``): authentication reads it, so carrying on would use
+    whatever was there.
     """
-    if group_context is None:
-        return None
-    from src.services.execution.run_tenant import apply_run_group_context
+    from src.services.execution.run_tenant import (
+        RunTenantError,
+        apply_run_group_context,
+    )
     from src.utils.user_context import UserContext
 
+    if group_context is None:
+        # Defence in depth: the parent refuses a run with no teamspace.
+        raise RunTenantError(
+            "The run was handed no teamspace context, so it was stopped "
+            "rather than run without one."
+        )
     group_id = apply_run_group_context(group_context)
     log.info("%s UserContext set and verified with group_id: %s", LABEL, group_id)
     user_token = _text(flow_config.get("user_token"))

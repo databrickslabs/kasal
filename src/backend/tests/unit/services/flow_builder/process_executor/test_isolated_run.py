@@ -163,8 +163,10 @@ class TestRunFlowIsolated:
             ),
             patch.object(e, "_process_log_queue", new_callable=AsyncMock),
         ):
-            await e.run_flow_isolated("e1", fc, None)
-        assert fc["execution_id"] == "e1" and "group_id" not in fc
+            r = await e.run_flow_isolated("e1", fc, None)
+        # Refused before admission: nothing stamped, nothing spawned.
+        assert r["status"] == "FAILED" and "no teamspace" in r["error"]
+        assert "execution_id" not in fc and "group_id" not in fc
 
     @pytest.mark.asyncio
     async def test_env_restored(self):
