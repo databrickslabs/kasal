@@ -62,7 +62,9 @@ async def _dispatcher(db_url):
 async def _system_prompt(svc, group_id):
     await intent_cache.clear()
     completion = AsyncMock(return_value=REPLY)
-    with patch("src.services.chat.dispatcher.LLMManager.completion", completion):
+    with patch(
+        "src.services.chat.intent_model_calls.LLMManager.completion", completion
+    ):
         await svc.detect_intent(
             "build me a research crew",
             "test-model",

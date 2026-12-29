@@ -32,13 +32,49 @@ Buffering strategy:
 
 import logging
 import threading
-from collections import defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _AGENT_EVENTS,
+    _CREW_EVENTS,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _END_TO_STARTS as _END_TO_STARTS,
+)
+from src.services.otel_tracing.mlflow_span_pairing import _EVENT_PAIRS as _EVENT_PAIRS
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _TASK_EVENTS,
+    _as_chat_outputs,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _build_pairing_key as _build_pairing_key,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _build_span_name as _build_span_name,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _extract_agent_name as _extract_agent_name,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _extract_span_attrs as _extract_span_attrs,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _extract_span_outputs as _extract_span_outputs,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _extract_task_name as _extract_task_name,
+)
+from src.services.otel_tracing.mlflow_span_pairing import (
+    _InstantSpan,
+    _PairedSpan,
+    _span_type_for,
+    _trace_items,
+    pair_events,
+)
 from src.services.otel_tracing.mlflow_trace_tree import (
     _leaf_parent_id,
     _SpanSpec,
@@ -50,212 +86,6 @@ if TYPE_CHECKING:
     from mlflow.tracking import MlflowClient
 
 logger = logging.getLogger(__name__)
-
-
-# Pairing map: start_event_type -> end_event_type
-_EVENT_PAIRS: Dict[str, str] = {
-    "crew_started": "crew_completed",
-    "agent_execution": "llm_response",
-    "task_started": "task_completed",
-    "tool_usage": "tool_usage",  # start and end both map to "tool_usage"
-    "llm_call": "llm_response",
-    "memory_write_started": "memory_write",
-    "memory_retrieval_started": "memory_retrieval",
-    "knowledge_retrieval_started": "knowledge_operation",
-    "reasoning_started": "agent_reasoning",
-    "guardrail_started": "llm_guardrail",
-    "flow_started": "flow_completed",
-    "mcp_connection_started": "mcp_connection_completed",
-    "mcp_tool_started": "mcp_tool_completed",
-}
-
-# Reverse: end_event_type -> set of possible start_event_types
-# (handles cases where multiple starts map to the same end, e.g. llm_response)
-_END_TO_STARTS: Dict[str, List[str]] = defaultdict(list)
-for _start, _end in _EVENT_PAIRS.items():
-    _END_TO_STARTS[_end].append(_start)
-
-
-# kasal event_type -> MLflow SpanType string (values of mlflow.entities.SpanType).
-# Plain strings so this module never imports mlflow at load time (the ~1.1s import
-# is paid lazily inside _build_mlflow_trace). Setting the span type is what makes the
-# MLflow UI render each span correctly — in particular CHAT_MODEL/LLM spans render as
-# a chat conversation when their inputs/outputs are messages-shaped.
-_SPAN_TYPE_BY_EVENT: Dict[str, str] = {
-    "crew_started": "CHAIN",
-    "flow_started": "CHAIN",
-    "flow_created": "CHAIN",
-    "agent_execution": "AGENT",
-    "task_started": "CHAIN",
-    "llm_call": "CHAT_MODEL",
-    "llm_response": "CHAT_MODEL",
-    "tool_usage": "TOOL",
-    "mcp_tool_started": "TOOL",
-    "mcp_connection_started": "TOOL",
-    "memory_write_started": "MEMORY",
-    "memory_retrieval_started": "RETRIEVER",
-    "knowledge_retrieval_started": "RETRIEVER",
-    "reasoning_started": "AGENT",
-    "guardrail_started": "CHAIN",
-}
-
-
-def _span_type_for(event_type: str) -> str:
-    """Map a kasal event type to an MLflow SpanType string (default UNKNOWN)."""
-    return _SPAN_TYPE_BY_EVENT.get(event_type, "UNKNOWN")
-
-
-def _as_chat_outputs(content: Any) -> Optional[Dict[str, Any]]:
-    """Wrap an LLM/chat span's text output in the OpenAI-style chat shape so the
-    MLflow trace UI renders it as an assistant chat message."""
-    if not content:
-        return None
-    return {"choices": [{"message": {"role": "assistant", "content": str(content)}}]}
-
-
-@dataclass
-class _PairedSpan:
-    """A duration span constructed from a start/end event pair."""
-
-    name: str
-    start_time: int
-    end_time: int
-    event_type: str = ""
-    agent_name: str = ""
-    task_name: str = ""
-    inputs: Dict[str, Any] = field(default_factory=dict)
-    outputs: Dict[str, Any] = field(default_factory=dict)
-    attributes: Dict[str, Any] = field(default_factory=dict)
-    status: str = "OK"
-
-
-@dataclass
-class _InstantSpan:
-    """An unpaired event that becomes a point-in-time span."""
-
-    name: str
-    timestamp: int
-    event_type: str = ""
-    agent_name: str = ""
-    task_name: str = ""
-    outputs: Dict[str, Any] = field(default_factory=dict)
-    attributes: Dict[str, Any] = field(default_factory=dict)
-    status: str = "OK"
-
-
-# Event types that belong to each hierarchy level
-_CREW_EVENTS = {
-    "crew_started",
-    "crew_completed",
-    "flow_started",
-    "flow_completed",
-    "flow_created",
-}
-_AGENT_EVENTS = {
-    "agent_execution",
-    "llm_response",
-}  # agent_execution start, llm_response is its end
-_TASK_EVENTS = {"task_started", "task_completed", "task_failed"}
-
-
-def _build_span_name(event_type: str, attrs: Dict[str, Any]) -> str:
-    """Build a descriptive span name from event type and attributes."""
-    agent = attrs.get("kasal.agent_name") or attrs.get("kasal.extra.agent_role", "")
-    task = attrs.get("kasal.task_name") or attrs.get("kasal.extra.task_name", "")
-    tool = attrs.get("kasal.tool_name") or attrs.get("kasal.extra.tool_name", "")
-
-    if agent and "agent" in event_type:
-        return f"agent:{agent}"
-    if task and "task" in event_type:
-        return f"task:{task[:80]}"
-    if tool and "tool" in event_type:
-        return f"tool:{tool}"
-    return event_type
-
-
-def _build_pairing_key(event_type: str, attrs: Dict[str, Any]) -> str:
-    """Build a key to match start/end events.
-
-    Uses event_type + agent/task/tool name so that concurrent agents
-    or tasks don't collide.
-    """
-    agent = attrs.get("kasal.agent_name") or attrs.get("kasal.extra.agent_role", "")
-    task = attrs.get("kasal.task_name") or attrs.get("kasal.extra.task_name", "")
-    tool = attrs.get("kasal.tool_name") or attrs.get("kasal.extra.tool_name", "")
-
-    # Use the most specific identifier available
-    suffix = task or agent or tool or ""
-    return f"{event_type}:{suffix}"
-
-
-def _extract_agent_name(attrs: Dict[str, Any]) -> str:
-    """Extract agent name from span attributes."""
-    return str(
-        attrs.get("kasal.agent_name") or attrs.get("kasal.extra.agent_role") or ""
-    )
-
-
-def _extract_task_name(attrs: Dict[str, Any]) -> str:
-    """Extract task name from span attributes."""
-    return str(attrs.get("kasal.task_name") or attrs.get("kasal.extra.task_name") or "")
-
-
-def _extract_span_outputs(span: ReadableSpan) -> Dict[str, Any]:
-    """Extract output data from a span for MLflow outputs field."""
-    attrs = dict(span.attributes) if span.attributes else {}
-    outputs: Dict[str, Any] = {}
-
-    content = attrs.get("kasal.output_content")
-    if content:
-        outputs["content"] = str(content)[:4000]
-
-    # Extra data
-    for key, val in attrs.items():
-        if key.startswith("kasal.extra.") and val is not None:
-            outputs[key[len("kasal.extra.") :]] = val
-
-    return outputs
-
-
-def _extract_span_attrs(span: ReadableSpan) -> Dict[str, Any]:
-    """Extract all kasal.* attributes from a span."""
-    attrs = dict(span.attributes) if span.attributes else {}
-    return {
-        key: val
-        for key, val in attrs.items()
-        if key.startswith("kasal.") and val is not None
-    }
-
-
-def _trace_items(
-    paired: List[_PairedSpan], instants: List[_InstantSpan]
-) -> List[_TraceItem]:
-    """Paired then instant spans, sorted by start time (stable, so ties keep order)."""
-    items = [
-        _TraceItem(
-            p.event_type,
-            p.agent_name,
-            p.task_name,
-            _SpanSpec(
-                p.name, p.start_time, p.end_time, p.outputs, p.attributes, p.status
-            ),
-        )
-        for p in paired
-    ]
-    items += [
-        _TraceItem(
-            i.event_type,
-            i.agent_name,
-            i.task_name,
-            _SpanSpec(
-                i.name, i.timestamp, i.timestamp, i.outputs, i.attributes, i.status
-            ),
-        )
-        for i in instants
-    ]
-    # Sort by start_time to process in chronological order
-    items.sort(key=lambda x: x.span.start_time)
-    return items
 
 
 class KasalMLflowSpanExporter(SpanExporter):
@@ -384,121 +214,8 @@ class KasalMLflowSpanExporter(SpanExporter):
     def _pair_events(
         self, spans: List[ReadableSpan]
     ) -> Tuple[List[_PairedSpan], List[_InstantSpan]]:
-        """Match *_started/*_completed events into duration pairs.
-
-        Returns:
-            Tuple of (paired_spans, instant_spans).
-        """
-        # Pending start events: pairing_key → (start_time_ns, span_name, event_type, agent, task, attrs, outputs)
-        pending: Dict[str, Tuple[int, str, str, str, str, Dict, Dict]] = {}
-        paired: List[_PairedSpan] = []
-        instants: List[_InstantSpan] = []
-
-        for span in spans:
-            attrs = dict(span.attributes) if span.attributes else {}
-            event_type = str(attrs.get("kasal.event_type", ""))
-            span_name = _build_span_name(event_type, attrs)
-            agent_name = _extract_agent_name(attrs)
-            task_name = _extract_task_name(attrs)
-            outputs = _extract_span_outputs(span)
-            span_attrs = _extract_span_attrs(span)
-            status = (
-                "ERROR"
-                if (span.status and span.status.status_code.name == "ERROR")
-                else "OK"
-            )
-
-            # Try to PAIR first (check if a pending start matches this end).
-            # This must come before the start-buffer check because some event
-            # types (e.g. tool_usage) appear in both _EVENT_PAIRS and
-            # _END_TO_STARTS — the second occurrence should pair, not buffer.
-            paired_this = False
-            if event_type in _END_TO_STARTS:
-                for possible_start in _END_TO_STARTS[event_type]:
-                    pairing_key = (
-                        f"{possible_start}:{_build_pairing_key(possible_start, attrs)}"
-                    )
-                    if pairing_key in pending:
-                        (
-                            start_time,
-                            start_name,
-                            start_evt,
-                            start_agent,
-                            start_task,
-                            start_attrs,
-                            start_outputs,
-                        ) = pending.pop(pairing_key)
-                        merged_attrs = {**start_attrs, **span_attrs}
-                        merged_outputs = {**start_outputs, **outputs}
-                        merged_agent = agent_name or start_agent
-                        merged_task = task_name or start_task
-                        paired.append(
-                            _PairedSpan(
-                                name=start_name or span_name,
-                                start_time=start_time,
-                                end_time=span.end_time or span.start_time or 0,
-                                event_type=start_evt,
-                                agent_name=merged_agent,
-                                task_name=merged_task,
-                                inputs={},
-                                outputs=merged_outputs,
-                                attributes=merged_attrs,
-                                status=status,
-                            )
-                        )
-                        paired_this = True
-                        break
-
-            if not paired_this and event_type in _EVENT_PAIRS:
-                # No pending match — buffer as a new start event
-                pairing_key = f"{event_type}:{_build_pairing_key(event_type, attrs)}"
-                pending[pairing_key] = (
-                    span.start_time or 0,
-                    span_name,
-                    event_type,
-                    agent_name,
-                    task_name,
-                    span_attrs,
-                    outputs,
-                )
-            elif not paired_this:
-                # Standalone event — instant span
-                instants.append(
-                    _InstantSpan(
-                        name=span_name,
-                        timestamp=span.start_time or 0,
-                        event_type=event_type,
-                        agent_name=agent_name,
-                        task_name=task_name,
-                        outputs=outputs,
-                        attributes=span_attrs,
-                        status=status,
-                    )
-                )
-
-        # Any unmatched start events become instants
-        for (
-            start_time,
-            start_name,
-            start_evt,
-            start_agent,
-            start_task,
-            start_attrs,
-            start_outputs,
-        ) in pending.values():
-            instants.append(
-                _InstantSpan(
-                    name=start_name,
-                    timestamp=start_time,
-                    event_type=start_evt,
-                    agent_name=start_agent,
-                    task_name=start_task,
-                    outputs=start_outputs,
-                    attributes=start_attrs,
-                )
-            )
-
-        return paired, instants
+        """Match *_started/*_completed events into duration pairs (see :func:`pair_events`)."""
+        return pair_events(spans)
 
     def _derive_root_io(
         self,

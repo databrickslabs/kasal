@@ -17,13 +17,10 @@ import logging
 import os
 import threading
 import time
-import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, Iterable, Optional, cast
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, Optional
 
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.service.postgres import Endpoint
-from databricks.sdk.useragent import with_product
 from sqlalchemy import event
 from sqlalchemy.exc import IllegalStateChangeError
 from sqlalchemy.ext.asyncio import (
@@ -33,17 +30,21 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.core.exceptions import KasalError, LakebaseInstanceUnavailableError
+from src.core.exceptions import KasalError
 from src.core.logger import LoggerManager
 from src.db.installation_schema import act_as, installation_search_path
+from src.db.lakebase_credentials import lakebase_workspace_client
+from src.db.lakebase_endpoints import mint_instance_credential, resolve_dns
 from src.db.lakebase_errors import (
     _is_disposed_connection_error,
-    _is_not_found,
+)
+from src.db.lakebase_errors import _is_not_found as _is_not_found
+from src.db.lakebase_errors import (
     _is_request_outcome,
     _looks_like_auth_error,
 )
 from src.utils.databricks_app import database_role
-from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct, get_application_name
+from src.utils.telemetry import get_application_name
 
 logger_manager = LoggerManager.get_instance()
 logger = logging.getLogger(__name__)
@@ -51,36 +52,6 @@ logger = logging.getLogger(__name__)
 
 # Token refresh interval: 50 minutes (tokens expire at 60 min, 10 min safety margin)
 TOKEN_REFRESH_INTERVAL_SECONDS = 50 * 60
-
-
-def _unavailable_message(instance_name: str, w: Any, orig: Exception) -> str:
-    """Build an actionable message for a Lakebase instance that resolves nowhere."""
-    host = None
-    try:
-        host = getattr(getattr(w, "config", None), "host", None)
-    except Exception:
-        host = None
-    where = f" in workspace {host}" if host else ""
-    return (
-        f"Lakebase instance/project '{instance_name}' is not available{where}. "
-        f"Tried both the provisioned Database Instance API "
-        f"(database.get_database_instance) and the autoscaling Postgres Project API "
-        f"(postgres.list_endpoints) — neither could resolve it. This usually means the "
-        f"instance is not provisioned in this workspace, the configured instance name is "
-        f"wrong, or the process is authenticated to a different workspace. The "
-        f"Lakebase-backed feature (e.g. CrewAI agent memory) is configured to use this "
-        f"instance; provision it, correct the instance name, or disable the Lakebase "
-        f"backend. Underlying error: {orig}"
-    )
-
-
-def _first_endpoint_host(endpoints: Iterable[Endpoint]) -> Optional[str]:
-    """The read-write host of the first autoscaling endpoint that reports one."""
-    for ep in endpoints:
-        hosts = ep.status.hosts if ep.status else None
-        if hosts and hosts.host:
-            return hosts.host
-    return None
 
 
 async def _close_quietly(session: AsyncSession) -> None:
@@ -106,48 +77,6 @@ async def _close_quietly(session: AsyncSession) -> None:
         # Connection may already be closed / broken (e.g. asyncpg
         # InterfaceError during concurrent cleanup).
         logger.debug(f"[LAKEBASE SESSION] Session close skipped: {close_err}")
-
-
-# Cached SPN credentials, captured the first time all three env vars are present.
-# CRITICAL (deployed Databricks Apps): the crew subprocess is multi-threaded and
-# an env-swapping auth helper used to temporarily POP
-# DATABRICKS_CLIENT_ID/SECRET/HOST from the PROCESS-GLOBAL os.environ during
-# every workspace-client creation. The knowledge search runs in a CrewAI tool
-# worker thread; if it reads os.getenv() during another thread's strip window it
-# sees None, skips SPN, and the run fails to reach Lakebase ("Failed to create
-# workspace client"). Caching the creds once makes Lakebase auth immune to that
-# transient race.
-_SPN_CREDS_CACHE: Dict[str, str] = {}
-
-
-def _resolve_spn_creds() -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Return (client_id, client_secret, host), preferring live env but falling
-    back to the cached snapshot when a concurrent strip window blanked them."""
-    client_id = os.getenv("DATABRICKS_CLIENT_ID")
-    client_secret = os.getenv("DATABRICKS_CLIENT_SECRET")
-    host = os.getenv("DATABRICKS_HOST")
-    if client_id and client_secret and host:
-        # Fully present — refresh the cache for future racy reads.
-        _SPN_CREDS_CACHE.update(
-            client_id=client_id, client_secret=client_secret, host=host
-        )
-        return client_id, client_secret, host
-    # One or more were stripped by a concurrent env swap; use the cache.
-    cached = _SPN_CREDS_CACHE
-    if cached.get("client_id") and cached.get("client_secret") and cached.get("host"):
-        logger.info(
-            "[LAKEBASE SESSION] SPN env vars transiently absent (concurrent "
-            "env swap); using cached SPN credentials"
-        )
-        return cached["client_id"], cached["client_secret"], cached["host"]
-    return client_id, client_secret, host
-
-
-# Eager snapshot at import: the crew subprocess inherits the app's SPN env from
-# its parent, so the creds are present here BEFORE any crew thread starts
-# running an env swap — capturing them now guarantees the cache is
-# populated even if the very first Lakebase auth races with a strip window.
-_resolve_spn_creds()
 
 
 class LakebaseSessionFactory:
@@ -186,64 +115,14 @@ class LakebaseSessionFactory:
         )
 
     async def _get_workspace_client(self) -> WorkspaceClient:
-        """
-        Get or create Databricks workspace client for Lakebase.
-
-        Authentication priority (OBO is NEVER used):
-        1. SPN OAuth (client credentials) — for deployed Databricks Apps
-        2. PAT — from API Keys Service or Databricks CLI profile
-
-        Returns:
-            WorkspaceClient configured with appropriate authentication
-        """
+        """The cached Databricks workspace client for Lakebase: SPN OAuth when
+        deployed, else a PAT (OBO is NEVER used; see ``db.lakebase_credentials``)."""
         if self._workspace_client:
             return self._workspace_client
 
         try:
-            # Priority 1: SPN OAuth — required when deployed as a Databricks App.
-            # Resolved race-safe (see _resolve_spn_creds): a concurrent
-            # env strip in another crew thread must not make us
-            # fall through to PAT and fail.
-            client_id, client_secret, host = _resolve_spn_creds()
-
-            if client_id and client_secret and host:
-                logger.info("[LAKEBASE SESSION] Using SPN OAuth (client credentials)")
-                # auth_type names the credentials passed, so a PAT in the env
-                # cannot conflict — and nothing is popped from the process env
-                # (that pop raced every other thread; issue #8).
-                with_product(f"{KASAL_BASE}_{KasalProduct.LAKEBASE}", VERSION)
-                self._workspace_client = WorkspaceClient(
-                    host=host,
-                    client_id=client_id,
-                    client_secret=client_secret,
-                    auth_type="oauth-m2m",
-                )
-                logger.info(
-                    "[LAKEBASE SESSION] SPN WorkspaceClient created successfully"
-                )
-                return self._workspace_client
-
-            # Priority 2: PAT — pass user_token=None to skip OBO entirely
-            # Pass group_id explicitly so PAT lookup works in background threads
-            # where UserContext is not available.
-            logger.info(
-                f"[LAKEBASE SESSION] No SPN credentials, trying PAT (local dev, group_id={self.group_id})"
-            )
-            from src.utils.databricks_auth import get_workspace_client
-
-            self._workspace_client = await get_workspace_client(
-                user_token=None, group_id=self.group_id
-            )
-
-            if not self._workspace_client:
-                raise ValueError(
-                    "Failed to create workspace client for Lakebase. "
-                    "For deployed apps: set DATABRICKS_HOST, DATABRICKS_CLIENT_ID, DATABRICKS_CLIENT_SECRET. "
-                    "For local dev: configure a PAT via API Keys (Configuration → API Keys) or Databricks CLI profile."
-                )
-            logger.info("[LAKEBASE SESSION] Local dev WorkspaceClient created via PAT")
+            self._workspace_client = await lakebase_workspace_client(self.group_id)
             return self._workspace_client
-
         except Exception as e:
             logger.error(f"Failed to create workspace client: {e}")
             raise
@@ -316,86 +195,13 @@ class LakebaseSessionFactory:
             self._store_token(token)
             return token
 
-        # Try provisioned instance first
-        try:
-            cred = w.database.generate_database_credential(
-                request_id=str(uuid.uuid4()), instance_names=[self.instance_name]
-            )
-            # SDK types token Optional; a credential without one is not valid.
-            db_token = cast(str, cred.token)
-            self._store_token(db_token)
-            logger.info(
-                f"Refreshed Lakebase token for instance {self.instance_name} (length: {len(db_token)})"
-            )
-            return db_token
-        except Exception as e:
-            if not _is_not_found(e):
-                raise
-            logger.info(
-                f"Instance {self.instance_name} not in DatabaseAPI, trying PostgresAPI"
-            )
-
-        # Fall back to autoscaling project
-        endpoints = self._list_autoscale_endpoints(w)
-        if not endpoints:
-            raise ValueError(f"No endpoints found for project {self.instance_name}")
-        pg_cred = w.postgres.generate_database_credential(
-            endpoint=cast(str, endpoints[0].name)  # SDK: Optional, always set on list
-        )
-        pg_token = cast(str, pg_cred.token)  # SDK types token Optional
-        self._store_token(pg_token)
-        logger.info(
-            f"Refreshed Lakebase token for project {self.instance_name} (length: {len(pg_token)})"
-        )
-        return pg_token
+        token = mint_instance_credential(w, self.instance_name)
+        self._store_token(token)
+        return token
 
     def _store_token(self, token: str) -> None:
         """Put a fresh credential in the holder ``do_connect`` reads from."""
         self._token_holder.update(token=token, refreshed_at=time.time())
-
-    def _list_autoscale_endpoints(self, w: WorkspaceClient) -> list[Endpoint]:
-        """The autoscaling project's endpoints.
-
-        Raises LakebaseInstanceUnavailableError when the project is not found
-        either: called only after the provisioned Database Instance API missed,
-        so neither API knows this instance and a legible error beats the raw SDK
-        NotFound buried in the memory drain.
-        """
-        try:
-            return list(
-                w.postgres.list_endpoints(
-                    parent=f"projects/{self.instance_name}/branches/production"
-                )
-            )
-        except Exception as autoscale_err:
-            if _is_not_found(autoscale_err):
-                raise LakebaseInstanceUnavailableError(
-                    _unavailable_message(self.instance_name, w, autoscale_err)
-                ) from autoscale_err
-            raise
-
-    def _provisioned_dns(self, w: WorkspaceClient) -> Optional[str]:
-        """The provisioned instance's read-write DNS; raises if it is not ready."""
-        instance = w.database.get_database_instance(name=self.instance_name)
-        state_str = str(instance.state).upper()
-        if "AVAILABLE" not in state_str and "READY" not in state_str:
-            raise ValueError(
-                f"Lakebase instance {self.instance_name} is not ready (state: {instance.state})"
-            )
-        return instance.read_write_dns
-
-    def _resolve_dns(self, w: WorkspaceClient) -> Optional[str]:
-        """The host to connect to: the provisioned instance, else the project."""
-        try:
-            return self._provisioned_dns(w)
-        except Exception as e:
-            if not _is_not_found(e):
-                raise
-        # Provisioned instance not found — try the autoscaling project API.
-        logger.info(
-            f"Instance {self.instance_name} not in DatabaseAPI, trying PostgresAPI"
-        )
-        return _first_endpoint_host(self._list_autoscale_endpoints(w))
 
     async def _schedule_token_refresh(self) -> None:
         """Background task that refreshes the token every 50 minutes."""
@@ -438,7 +244,7 @@ class LakebaseSessionFactory:
             # Try provisioned instance first, fall back to autoscaling project.
             # A provisioned instance with no DNS fails here too, rather than
             # building a URL whose host is the string "None".
-            dns = self._resolve_dns(w)
+            dns = resolve_dns(w, self.instance_name)
             if not dns:
                 raise ValueError(
                     f"No endpoint found for Lakebase instance/project {self.instance_name}"

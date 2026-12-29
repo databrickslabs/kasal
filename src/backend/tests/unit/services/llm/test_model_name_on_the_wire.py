@@ -35,7 +35,7 @@ from tests.unit.services.llm.manager.support import (
 #: a subclass (it states ``tool_choice`` explicitly), so patching plain ``LLM``
 #: for it would assert on a constructor that is never called.
 _CONSTRUCTOR = {
-    "vllm": "src.services.llm.manager.VLLMFunctionCallingLLM",
+    "vllm": "src.services.llm.llm_builders.VLLMFunctionCallingLLM",
 }
 
 
@@ -50,7 +50,9 @@ async def _built(name, provider):
             new_callable=AsyncMock,
             return_value="a-key",
         ),
-        patch(_CONSTRUCTOR.get(provider, "src.services.llm.manager.LLM")) as MockLLM,
+        patch(
+            _CONSTRUCTOR.get(provider, "src.services.llm.llm_builders.LLM")
+        ) as MockLLM,
     ):
         await LLMManager.configure_kasal_llm(name, "group-1", None)
         MockLLM.assert_called_once()

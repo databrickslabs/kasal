@@ -10,6 +10,7 @@ The db_exporter captures every ``kasal.extra.*`` key, so a field written here
 reaches ``execution_trace.extra_data`` without a schema change.
 """
 
+import json
 import logging
 from typing import List, Optional
 
@@ -556,3 +557,54 @@ def set_outcome_attributes(span: Span, event: object) -> None:
         operation = _TOOL_OPERATIONS.get(getattr(event, "type", None))
     if operation:
         span.set_attribute("kasal.extra.operation", str(operation))
+
+
+# ── Plan and memory-save payloads ───────────────────────────────────────────
+
+
+def set_plan_attributes(span: Span, event: object) -> None:
+    """The agent's plan for this task, on ``plan_updated`` spans.
+
+    Written explicitly because ``_set_extra_attributes`` carries a FIXED set of
+    fields rather than copying the event: without this the plan_updated span
+    reached the trace with only the generic agent/task identity and none of the
+    plan, which reads to a user as "the plan feature does nothing".
+    """
+    if getattr(event, "type", None) != "plan_updated":
+        return
+    span.set_attribute(
+        "kasal.extra.plan_rendered",
+        _safe_str(getattr(event, "rendered", ""), 4000),
+    )
+    for field in (
+        "total",
+        "pending",
+        "in_progress",
+        "completed",
+        "cancelled",
+    ):
+        span.set_attribute(
+            f"kasal.extra.plan_{field}", int(getattr(event, field, 0) or 0)
+        )
+    try:
+        items = json.dumps(getattr(event, "items", []) or [])
+    except (TypeError, ValueError) as exc:  # unserialisable or circular items
+        logger.debug("Could not record plan items on span: %s", exc)
+        return
+    span.set_attribute("kasal.extra.plan_items", _safe_str(items, 8000))
+
+
+def set_memory_metadata(span: Span, event: object) -> None:
+    """The metadata a memory save carries (crew / task / scope).
+
+    CrewAI 1.14+ unified Memory emits ``MemorySaveCompletedEvent`` with
+    ``value="N memories saved"`` and a ``metadata`` dict carrying crew / task /
+    scope info. Surface the metadata so the trace isn't just a count.
+    """
+    metadata = getattr(event, "metadata", None)
+    if isinstance(metadata, dict) and metadata:
+        try:
+            rendered = json.dumps(metadata, default=str)
+        except (TypeError, ValueError):  # non-string keys or a circular value
+            rendered = str(metadata)
+        span.set_attribute("kasal.extra.memory_metadata", _safe_str(rendered, 2000))

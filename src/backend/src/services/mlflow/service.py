@@ -1,5 +1,5 @@
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import Any, Dict, Optional
 
 from databricks.sdk.useragent import with_product
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,13 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.logger import LoggerManager
 from src.repositories.mlflow_repository import MLflowRepository
 from src.services.execution.run_records import RunRecordService
-from src.services.mlflow.run_links import (
-    auth_workspace,
-    evaluation_input_text,
-    evaluation_prediction_text,
-    run_trace_id,
-    trace_deeplink,
-)
+from src.services.mlflow.evaluation_trigger import trigger_run_evaluation
+from src.services.mlflow.run_links import auth_workspace, run_trace_id, trace_deeplink
+from src.services.mlflow.settings_view import settings_payload
 from src.services.prompt_optimization.gepa.reflection import DEFAULT_JUDGE_SAMPLES
 from src.services.settings.models import ModelConfigService
 from src.utils.auth_context import AuthContext
@@ -27,9 +23,6 @@ with_product(
 )  # kasal_mlflow/0.1.0 User-Agent
 
 # Route MLflowService logs to system.log for user visibility
-if TYPE_CHECKING:
-    from src.services.mlflow.evaluation_runner import MLflowEvaluationRunner
-
 logger = LoggerManager.get_instance().system
 
 #: Built-in defaults for the Advanced MLflow settings (Configuration → MLflow).
@@ -101,103 +94,12 @@ class MLflowService:
         return ok
 
     async def get_settings(self) -> Dict[str, Any]:
-        """Everything the MLflow configuration section renders.
+        """Everything the MLflow configuration section renders (see ``settings_view``).
 
         The BACKEND half is derived, never stored: Databricks when a workspace
-        is configured, else a local OSS server, else nothing. A stored preference
-        could only ever disagree with what is actually available.
+        is configured, else a local OSS server, else nothing.
         """
-        import asyncio
-
-        from src.services.mlflow import local
-
-        enabled = await self.is_enabled()
-        evaluation_enabled = await self.repo.is_evaluation_enabled(
-            group_id=self.group_id
-        )
-        experiment_name = await self.repo.get_experiment_name(group_id=self.group_id)
-        teamspace = await self._teamspace_name()
-
-        experiment = local.local_experiment_name(experiment_name, teamspace)
-
-        # ALWAYS describe both Databricks and local, marking each `available` or
-        # not, so the UI can render every backend as a row (available ones live,
-        # unavailable ones greyed out) — the user sees the full picture rather
-        # than only whatever happens to exist. Which one a run uses is unchanged
-        # (see `backend` below); this list is purely informational.
-        workspace_url = await self._configured_workspace_url()
-        databricks_available = bool(workspace_url)
-        # Show the SAME experiment traces/judges/GEPA use — the -uc name on
-        # Databricks — so what the admin attaches matches where traces land.
-        databricks_experiment = (
-            await self.configured_crew_traces_experiment()
-            if databricks_available
-            else None
-        )
-        databricks_backend = {
-            "kind": "databricks",
-            "available": databricks_available,
-            "uri": workspace_url,
-            # Reachability for Databricks is an auth question, not a socket one,
-            # so it is deliberately not answered here.
-            "reachable": None,
-            "experiment": databricks_experiment,
-            "url": f"{workspace_url}/ml/experiments" if databricks_available else None,
-        }
-        resource_error = None
-        if is_databricks_app():
-            from src.services.databricks.workspace.service import DatabricksService
-
-            installed = await DatabricksService(
-                self.session, group_id=self.group_id
-            ).get_databricks_config()
-            resource_error = installed.resource_error if installed else None
-        local_uri = await self.configured_local_uri()
-        local_available = bool(local_uri)
-        local_backend = {
-            "kind": "local",
-            "available": local_available,
-            "uri": local_uri,
-            "reachable": (
-                await asyncio.to_thread(local.is_reachable, local_uri)
-                if local_uri
-                else None
-            ),
-            "experiment": experiment if local_available else None,
-            "url": f"{local_uri}/#/experiments" if local_available else None,
-        }
-        available = [databricks_backend, local_backend]
-
-        # The ACTIVE backend — resolution unchanged: Databricks wins when a
-        # workspace is configured, else a local server, else none.
-        if databricks_available:
-            backend = databricks_backend
-        elif local_available:
-            backend = local_backend
-        else:
-            backend = {
-                "kind": "none",
-                "available": False,
-                "uri": None,
-                "reachable": None,
-            }
-
-        return {
-            "installation_managed": is_databricks_app(),
-            "resource_error": resource_error,
-            "enabled": enabled,
-            "evaluation_enabled": evaluation_enabled,
-            "experiment_name": experiment_name,
-            "evaluation_judge_model": await self.repo.get_evaluation_judge_model(
-                group_id=self.group_id
-            ),
-            **await self.advanced_settings(),
-            "local_tracking_uri": await self.repo.get_local_tracking_uri(
-                group_id=self.group_id
-            ),
-            "backend": backend,
-            "available": available,
-        }
+        return await settings_payload(self)
 
     async def update_settings(
         self,
@@ -393,7 +295,7 @@ class MLflowService:
         THE single source of truth. The name comes from the MLflow configuration
         (Configuration.tsx) resolved via ``local.local_experiment_name``, and —
         crucially on Databricks — carries the SAME ``-uc`` suffix the OTel tracer
-        applies (``mlflow.mlflow_setup.uc_experiment_name``). Without that
+        applies (``mlflow.uc_trace_location.uc_experiment_name``). Without that
         suffix, crew-execution traces land in ``<base>-uc`` while judges/GEPA
         watched ``<base>``: two experiments for one teamspace (the exact bug this
         unifies). A UC trace destination permanently refuses to link to an
@@ -418,7 +320,7 @@ class MLflowService:
         # Databricks workspace path, and on a local server it made judges and
         # GEPA watch a different experiment from the one traces land in.
         if await self._configured_workspace_url():
-            from src.services.mlflow.mlflow_setup import uc_experiment_name
+            from src.services.mlflow.uc_trace_location import uc_experiment_name
 
             return uc_experiment_name(f"/Shared/{name}")
         return name
@@ -472,41 +374,6 @@ class MLflowService:
             return None
         value = getattr(exec_obj, "mlflow_trace_id", None) if exec_obj else None
         return str(value) if value else None
-
-    def _local_deeplink(
-        self,
-        trace_id: Optional[str],
-        teamspace: Optional[str] = None,
-        uri: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Deep link into the local MLflow UI. Runs in a thread — it does I/O."""
-        from src.services.mlflow import local
-
-        if not uri:
-            return {
-                "url": None,
-                "experiment_id": "",
-                "trace_id": trace_id,
-                "workspace_url": None,
-                "workspace_id": None,
-                "message": (
-                    "No MLflow backend is configured. Set a Databricks workspace, "
-                    "or a local MLflow server in Configuration → MLflow."
-                ),
-            }
-
-        name = local.local_experiment_name(teamspace=teamspace)
-        exp_id = local.experiment_id(uri, name)
-        return {
-            "url": local.traces_url(uri, exp_id, trace_id),
-            "experiment_id": exp_id,
-            "trace_id": trace_id,
-            # Named workspace_* for response-shape compatibility with the
-            # Databricks branch: the frontend reads `url` and ignores the rest,
-            # and diverging the shape by backend would give it a reason not to.
-            "workspace_url": uri,
-            "workspace_id": None,
-        }
 
     async def _teamspace_name(self) -> Optional[str]:
         """The group's display name, which the default experiment is named for.
@@ -678,6 +545,7 @@ class MLflowService:
         """
         import asyncio
 
+        from src.services.mlflow import local
         from src.utils.databricks_auth import get_auth_context
 
         # Local backend FIRST: when no Databricks workspace is configured, every
@@ -691,7 +559,7 @@ class MLflowService:
             trace_id = await self._trace_id_for(job_id)
             teamspace = await self._teamspace_name()
             return await asyncio.to_thread(
-                self._local_deeplink,
+                local.local_deeplink,
                 trace_id,
                 teamspace,
                 await self.configured_local_uri(),
@@ -817,97 +685,11 @@ class MLflowService:
     async def trigger_evaluation(
         self, job_id: str, group_context: Optional[GroupContext] = None
     ) -> Dict[str, Any]:
+        """Score a finished run with MLflow's GenAI judges (see ``evaluation_trigger``).
+
+        Returns the evaluation run metadata for deep-linking in the UI.
         """
-        MLflow 3.x-style evaluation for agent runs leveraging existing traces where possible.
-        - Builds a minimal evaluation dataset from the recorded execution (and traces if available)
-        - Runs mlflow.genai.evaluate with the built-in judges, called through
-          LLMManager under ``group_context`` (see ``evaluation_judges``)
-        - Returns the evaluation run metadata for deep-linking in the UI
-        """
-        logger.info(
-            f"Triggering MLflow evaluation for job_id={job_id}, group_id={self.group_id}"
-        )
-
-        # Check toggle
-        if not await self.is_evaluation_enabled():
-            raise RuntimeError("MLflow evaluation is disabled for this workspace")
-
-        # Load execution by job_id (respect group isolation if provided)
-        exec_obj = await self.execution_service.get_run_by_job_id(
-            job_id=job_id,
-            group_ids=[self.group_id] if self.group_id else None,
-        )
-        if not exec_obj:
-            raise RuntimeError(f"No execution found for job_id={job_id}")
-
-        from src.services.mlflow.evaluation_judges import (
-            current_judge_route,
-            resolve_judge_model,
-        )
-
-        # Resolve judge model using the model configuration system
-        configured_judge = await self.configured_judge_model()
-        judge_model_route = await self._resolve_judge_model(configured_judge)
-        judge_model = await resolve_judge_model(
-            configured_judge, self.model_config_service
-        )
-        auth_context = await self._evaluation_auth(judge_model_route)
-
-        # Create evaluation runner with extracted parameters
-        from src.services.mlflow.evaluation_runner import MLflowEvaluationRunner
-
-        runner = MLflowEvaluationRunner(
-            exec_obj=exec_obj,
-            job_id=job_id,
-            # From the execution record: the fallback when traces are unavailable.
-            inputs_text=evaluation_input_text(exec_obj.inputs or {}),
-            prediction_text=evaluation_prediction_text(exec_obj.result),
-            judge_model_route=judge_model_route,
-            judge_model_defaulted=judge_model_route.endswith(
-                "databricks-claude-sonnet-4-5"
-            ),
-            # Evaluate against the SAME experiment tracing/GEPA use — the
-            # configured name (Configuration.tsx), not a hardcoded default.
-            experiment_name=await self.configured_crew_traces_experiment(),
-            max_rows=(await self.advanced_settings())["evaluation_max_rows"],
-            judge_model=judge_model,
-            judge_route=current_judge_route(group_context, self.group_id),
-        )
-
-        # Create evaluation run in background thread
-        info = await asyncio.to_thread(runner.create_run, auth_context)
-        _schedule_evaluation_completion(runner, info, auth_context, job_id)
-        await self._store_evaluation_run_id(job_id, info)
-        return info
-
-    async def _evaluation_auth(self, judge_model_route: str) -> Optional[AuthContext]:
-        """The auth a Databricks-served judge is called with; None for others.
-
-        PAT/SPN, never OBO, to avoid scope issues (as the crew subprocess does).
-        """
-        if not judge_model_route.startswith("databricks/"):
-            return None
-        from src.utils.databricks_auth import get_auth_context
-        from src.utils.user_context import UserContext
-
-        # UserContext is a contextvar: set the group explicitly so
-        # get_auth_context() finds this group's credential.
-        if self.group_id:
-            UserContext.set_group_context(
-                GroupContext(
-                    group_ids=[self.group_id], group_email=None, access_token=None
-                )
-            )
-            logger.info(
-                "[MLflowService] Set UserContext with group_id=%s for PAT lookup",
-                self.group_id,
-            )
-        auth_context = await get_auth_context(user_token=None)
-        if not auth_context:
-            raise RuntimeError(
-                "Failed to configure authentication for MLflow evaluation"
-            )
-        return auth_context
+        return await trigger_run_evaluation(self, job_id, group_context)
 
     async def _store_evaluation_run_id(self, job_id: str, info: Dict[str, Any]) -> None:
         """Record the evaluation run on the execution, so the UI can link to it."""
@@ -942,11 +724,6 @@ class MLflowService:
             )
 
 
-#: Evaluations completing in the background. The loop keeps only a weak
-#: reference to a task, so an unreferenced one can be collected mid-run.
-_PENDING_EVALUATIONS: "set[asyncio.Task[None]]" = set()
-
-
 def _experiment_id_by_name(auth_context: AuthContext, experiment_name: str) -> str:
     """The id of a Databricks MLflow experiment, or "" (blocking; run in a thread)."""
     import mlflow
@@ -963,33 +740,3 @@ def _experiment_id_by_name(auth_context: AuthContext, experiment_name: str) -> s
     except Exception as e:
         logger.warning("[MLflowService] Failed to get experiment ID: %s", e)
         return ""
-
-
-def _schedule_evaluation_completion(
-    runner: "MLflowEvaluationRunner",
-    info: Dict[str, Any],
-    auth_context: Optional[AuthContext],
-    job_id: str,
-) -> None:
-    """Log the evaluation's metrics in the background once its run exists."""
-    if not isinstance(info, dict):
-        return
-    logger.info(
-        "[MLflowService] MLflow evaluation run created for job_id=%s: "
-        "experiment_id=%s, run_id=%s",
-        job_id,
-        info.get("experiment_id"),
-        info.get("run_id"),
-    )
-    run_id = info.get("run_id")
-    if not run_id:
-        return
-    try:
-        task = asyncio.create_task(
-            asyncio.to_thread(runner.complete_evaluation, run_id, auth_context)
-        )
-    except RuntimeError as exc:  # no running loop
-        logger.warning("[MLflowService] Evaluation not scheduled: %s", exc)
-        return
-    _PENDING_EVALUATIONS.add(task)
-    task.add_done_callback(_PENDING_EVALUATIONS.discard)

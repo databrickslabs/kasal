@@ -255,7 +255,10 @@ def test_the_removed_debug_endpoints_stay_removed(path):
     and returned the app's raw ACL; debug-headers echoed token prefixes and
     cookies. Both were reachable by any member once DEBUG_MODE was on."""
     from src.api.database_management_router import router
+    from tests.unit.route_utils import route_paths
 
-    paths = {r.path for r in router.routes}
+    # The /lakebase/* routes are an included router; route_paths walks it too.
+    paths = set(route_paths(router))
+    assert "/database-management/lakebase/config" in paths
     assert "/database-management/check-permission" in paths  # paths carry the prefix
     assert "/database-management" + path not in paths

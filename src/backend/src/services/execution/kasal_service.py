@@ -7,12 +7,10 @@ running execution jobs, managing execution lifecycle, and handling results.
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +18,6 @@ from src.core.logger import LoggerManager
 from src.db.session import routed_scoped_session
 from src.models.agent import Agent
 from src.models.execution_status import ExecutionStatus
-from src.models.flow import Flow
 from src.models.task import Task
 from src.schemas.execution import CrewConfig
 from src.services.catalog.agents import AgentService
@@ -40,8 +37,8 @@ from src.services.execution.crew_payload import (
 
 # Sync flow repository removed - use async FlowRepository instead
 from src.services.execution.engine_factory import EngineFactory
+from src.services.execution.kasal_flow_runs import KasalFlowRunsMixin
 from src.services.execution.status import ExecutionStatusService
-from src.services.flow_builder.kasal_flow_service import KasalFlowService
 from src.utils.user_context import GroupContext
 
 if TYPE_CHECKING:
@@ -59,10 +56,6 @@ executions: Dict[str, Dict[str, Any]] = {}
 
 _ServiceT = TypeVar("_ServiceT")
 _RowT = TypeVar("_RowT")
-
-
-def _flow_logger() -> logging.Logger:
-    return LoggerManager.get_instance().flow
 
 
 def _log_config_shape(config: CrewConfig) -> None:
@@ -272,143 +265,6 @@ def _crew_execution_config(
     return execution_config
 
 
-def _flow_failure(job_id: str, error: str) -> dict[str, object]:
-    return {"success": False, "error": error, "job_id": job_id}
-
-
-def _copy_flow_definition(
-    execution_config: dict[str, object], flow: Flow, flow_id: str
-) -> None:
-    """Copy the stored flow's nodes, edges and flow_config onto the run's config."""
-    if flow.nodes:
-        execution_config["nodes"] = flow.nodes
-        crew_logger.info(
-            f"Loaded {len(flow.nodes)} nodes from repository for flow {flow_id}"
-        )
-    if flow.edges:
-        execution_config["edges"] = flow.edges
-        crew_logger.info(
-            f"Loaded {len(flow.edges)} edges from repository for flow {flow_id}"
-        )
-    if flow.flow_config:
-        execution_config["flow_config"] = flow.flow_config
-        crew_logger.info(f"Loaded flow_config from repository for flow {flow_id}")
-
-
-async def _load_stored_flow(
-    execution_config: dict[str, object],
-    flow_id: str,
-    group_context: Optional[GroupContext],
-    job_id: str,
-) -> Optional[dict[str, object]]:
-    """Load a saved flow's definition into the run's config.
-
-    Returns the failure to report when the flow cannot be read, else None.
-    """
-    flow_logger = _flow_logger()
-    flow_logger.info(
-        "No nodes provided but flow_id exists: %s. Loading flow data from repository",
-        flow_id,
-    )
-    try:
-        from src.services.flow_builder.flow_service import FlowService
-
-        async with routed_scoped_session() as db:
-            flow = await FlowService(db).get_flow_for_execution(flow_id, group_context)
-            if not flow:
-                crew_logger.error(f"Flow with ID {flow_id} not found in repository")
-                return _flow_failure(job_id, f"Flow with ID {flow_id} not found")
-            _copy_flow_definition(execution_config, flow, flow_id)
-    except Exception as e:
-        crew_logger.error(
-            f"Error loading flow data from repository: {str(e)}", exc_info=True
-        )
-        return _flow_failure(job_id, f"Error loading flow data: {str(e)}")
-    return None
-
-
-def _stamp_flow_scope(
-    execution_config: dict[str, object],
-    flow_id: Optional[str],
-    group_context: Optional[GroupContext],
-) -> None:
-    """Name the flow and its workspace on the run's config."""
-    if flow_id:
-        execution_config["flow_id"] = flow_id
-    if group_context:
-        execution_config["group_context"] = group_context
-        # For background task API key loading
-        execution_config["group_id"] = group_context.primary_group_id
-
-
-@dataclass(frozen=True)
-class _FlowStart:
-    """One flow run, as ``KasalFlowService.run_flow`` is started with it."""
-
-    job_id: str
-    flow_id: Optional[str]
-    config: dict[str, object]
-    group_context: Optional[GroupContext]
-    resume_from_flow_uuid: Optional[str]
-    resume_from_execution_id: Optional[int]
-    resume_from_crew_sequence: Optional[int]
-
-    def log_start(self) -> None:
-        flow_logger = _flow_logger()
-        if not self.resume_from_flow_uuid:
-            flow_logger.info(f"Starting flow execution for job_id: {self.job_id}")
-            return
-        flow_logger.info(
-            f"Starting flow execution for job_id: {self.job_id} (RESUMING from checkpoint {self.resume_from_flow_uuid})"
-        )
-        if self.resume_from_crew_sequence is not None:
-            flow_logger.info(
-                f"Resume from crew sequence: {self.resume_from_crew_sequence} (will skip crews up to this sequence)"
-            )
-
-    async def run(self, session: AsyncSession) -> dict[str, object]:
-        """Start the flow on ``session``; a failure marks the run FAILED."""
-        flow_logger = _flow_logger()
-        flow_service = KasalFlowService(session)
-        # Set group context in UserContext for API key loading
-        if self.group_context:
-            from src.utils.user_context import UserContext
-
-            UserContext.set_group_context(self.group_context)
-            flow_logger.info(
-                f"Set group context for flow execution: group_id={self.group_context.primary_group_id}"
-            )
-        try:
-            # Extract user token from group context for OBO authentication
-            user_token = self.group_context.access_token if self.group_context else None
-            self.log_start()
-            # Run the flow with process isolation
-            result = await flow_service.run_flow(
-                flow_id=self.flow_id,
-                job_id=self.job_id,
-                config=self.config,
-                group_context=self.group_context,
-                user_token=user_token,
-                resume_from_flow_uuid=self.resume_from_flow_uuid,
-                resume_from_execution_id=self.resume_from_execution_id,
-                resume_from_crew_sequence=self.resume_from_crew_sequence,
-            )
-            flow_logger.info(
-                f"Flow execution started successfully (process isolated): {result}"
-            )
-            return result
-        except Exception as e:
-            flow_logger.error(f"Error running flow execution: {e}", exc_info=True)
-            # Update status to FAILED - reuse the existing session
-            await ExecutionStatusService.update_status(
-                job_id=self.job_id,
-                status=ExecutionStatus.FAILED.value,
-                message=f"Flow execution failed: {str(e)}",
-                session=session,
-            )
-            return {"success": False, "error": str(e), "job_id": self.job_id}
-
-
 class JobStatus(Enum):
     """Status of a job."""
 
@@ -420,8 +276,11 @@ class JobStatus(Enum):
     CANCELLED = "CANCELLED"
 
 
-class KasalExecutionService:
-    """Service for managing CrewAI executions."""
+class KasalExecutionService(KasalFlowRunsMixin):
+    """Service for managing CrewAI executions.
+
+    The flow API lives in ``kasal_flow_runs.KasalFlowRunsMixin``.
+    """
 
     def __init__(self) -> None:
         """
@@ -761,136 +620,3 @@ class KasalExecutionService:
 
         # Get status from engine
         return await engine.get_execution_status(execution_id)
-
-    async def run_flow_execution(
-        self,
-        flow_id: Optional[str] = None,
-        nodes: Optional[List[Dict[str, Any]]] = None,
-        edges: Optional[List[Dict[str, Any]]] = None,
-        job_id: Optional[str] = None,
-        config: Optional[Dict[str, Any]] = None,
-        group_context: Optional[GroupContext] = None,
-    ) -> Dict[str, Any]:
-        """
-        Run a flow execution with the provided configuration.
-        This method handles all flow data loading and execution preparation.
-
-        Args:
-            flow_id: Optional ID of flow to execute
-            nodes: Optional list of nodes for a dynamic flow
-            edges: Optional list of edges for a dynamic flow
-            job_id: Optional job ID for tracking the execution
-            config: Optional configuration parameters
-            group_context: Group context for multi-tenant isolation
-
-        Returns:
-            Dictionary with execution result
-        """
-        flow_logger = _flow_logger()
-        flow_logger.info(
-            f"Running flow execution with flow_id={flow_id}, job_id={job_id}"
-        )
-
-        # If no job_id is provided, generate a random UUID
-        if not job_id:
-            job_id = str(uuid.uuid4())
-            flow_logger.info(f"Generated random job_id: {job_id}")
-
-        try:
-            execution_config = config or {}
-
-            # A saved flow named without its nodes: load them from the database
-            if flow_id and (not nodes or not isinstance(nodes, list)):
-                failure = await _load_stored_flow(
-                    execution_config, flow_id, group_context, job_id
-                )
-                if failure:
-                    return failure
-
-            if nodes:
-                flow_logger.info(f"Adding {len(nodes)} nodes to execution config")
-                execution_config["nodes"] = nodes
-                execution_config["edges"] = edges or []
-            elif not flow_id:
-                flow_logger.error("No flow_id or nodes provided, cannot execute flow")
-                return _flow_failure(
-                    job_id,
-                    "Either flow_id or nodes must be provided for flow execution",
-                )
-            _stamp_flow_scope(execution_config, flow_id, group_context)
-
-            start = _FlowStart(
-                job_id=job_id,
-                flow_id=flow_id,
-                config=execution_config,
-                group_context=group_context,
-                resume_from_flow_uuid=execution_config.get("resume_from_flow_uuid"),
-                resume_from_execution_id=execution_config.get(
-                    "resume_from_execution_id"
-                ),
-                resume_from_crew_sequence=execution_config.get(
-                    "resume_from_crew_sequence"
-                ),
-            )
-            # A SEPARATE session from the flow-config read above, deliberately:
-            # run_flow() makes an LLM call (execution-name generation) and then
-            # spawns the flow engine, so one session spanning both would pin a
-            # connection — the shared one, on SQLite — for the whole run.
-            async with routed_scoped_session() as session:
-                return await start.run(session)
-        except Exception as e:
-            flow_logger.error(
-                f"Unexpected error in run_flow_execution: {e}", exc_info=True
-            )
-            await ExecutionStatusService.update_status(
-                job_id=job_id,
-                status=ExecutionStatus.FAILED.value,
-                message=f"Unexpected error in flow execution: {str(e)}",
-            )
-            return {"success": False, "error": str(e), "job_id": job_id}
-
-    async def get_flow_execution(self, execution_id: int) -> Dict[str, Any]:
-        """
-        Get details of a specific flow execution.
-
-        Args:
-            execution_id: ID of the flow execution to retrieve
-
-        Returns:
-            Dictionary with execution details
-        """
-        crew_logger.info(f"Getting flow execution {execution_id}")
-
-        async with routed_scoped_session() as session:
-            # Create a flow service instance with session
-            flow_service = KasalFlowService(session)
-
-            # Get the execution details
-            try:
-                return await flow_service.get_flow_execution(execution_id)
-            except Exception as e:
-                crew_logger.error(f"Error getting flow execution: {e}", exc_info=True)
-                raise
-
-    async def get_flow_executions_by_flow(self, flow_id: str) -> Dict[str, Any]:
-        """
-        Get all executions for a specific flow.
-
-        Args:
-            flow_id: ID of the flow to get executions for
-
-        Returns:
-            Dictionary with list of executions
-        """
-        crew_logger.info(f"Getting executions for flow {flow_id}")
-
-        async with routed_scoped_session() as session:
-            # Create a flow service instance with session
-            flow_service = KasalFlowService(session)
-
-            # Get the executions
-            try:
-                return await flow_service.get_flow_executions_by_flow(flow_id)
-            except Exception as e:
-                crew_logger.error(f"Error getting flow executions: {e}", exc_info=True)
-                raise

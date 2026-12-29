@@ -6,6 +6,7 @@ Supporting utilities for SQL generation:
 - sql_context.py: Context tracking for filter chains and KBI dependencies
 - sql_expression_builder.py: Centralized SQL expression generation engine
 - sql_structures.py: SAP BW structure processor for time intelligence
+- sql_queries.py: SQL query generation from a processed definition (mixin of the processor)
 
 These modules provide the core building blocks for SQL query generation
 across multiple SQL dialects (Spark, Snowflake, PostgreSQL, etc.).

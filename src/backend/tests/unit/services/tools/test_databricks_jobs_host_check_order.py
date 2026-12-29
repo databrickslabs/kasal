@@ -42,7 +42,7 @@ def test_request_url_uses_the_host_returned_by_the_check():
         ),
         patch.object(tool, "_get_auth_headers", AsyncMock(return_value={})),
         patch(
-            "src.services.tools.databricks_jobs_tool.aiohttp.ClientSession",
+            "src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession",
             return_value=session_cm,
         ),
     ):

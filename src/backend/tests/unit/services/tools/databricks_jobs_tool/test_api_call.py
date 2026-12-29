@@ -12,7 +12,7 @@ from .support import JobsToolCase
 class TestJobsToolApiCall(JobsToolCase):
     """_make_api_call: request building, status handling and errors."""
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_success(self, mock_session_class):
         """Test successful API call"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -39,7 +39,7 @@ class TestJobsToolApiCall(JobsToolCase):
         self.assertEqual(result, {"result": "success"})
         mock_session.request.assert_called_once()
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_with_data(self, mock_session_class):
         """Test API call with data parameter"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -72,7 +72,7 @@ class TestJobsToolApiCall(JobsToolCase):
         call_args = mock_session.request.call_args
         self.assertEqual(call_args[1]["json"], test_data)
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_error(self, mock_session_class):
         """Test API call with error response"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -107,7 +107,7 @@ class TestJobsToolApiCall(JobsToolCase):
         self.assertIn("INVALID_REQUEST", str(cm.exception))
         self.assertIn("Bad request", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_error_invalid_json(self, mock_session_class):
         """Test API call with error response that has invalid JSON"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -137,7 +137,7 @@ class TestJobsToolApiCall(JobsToolCase):
         self.assertIn("API call failed with status 500", str(cm.exception))
         self.assertIn("Internal Server Error", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_timeout(self, mock_session_class):
         """Test API call timeout"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -156,7 +156,7 @@ class TestJobsToolApiCall(JobsToolCase):
 
         self.assertIn("API call timed out", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_get_data_as_params(self, mock_session_class):
         """GET request with data but no params — data becomes query params."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -182,7 +182,7 @@ class TestJobsToolApiCall(JobsToolCase):
         call_args = mock_session.request.call_args
         self.assertIn("limit=10", call_args[1]["url"])
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_url_already_has_query(self, mock_session_class):
         """Query params are appended with & when URL already contains ?."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -208,7 +208,7 @@ class TestJobsToolApiCall(JobsToolCase):
         call_args = mock_session.request.call_args
         self.assertIn("&limit=5", call_args[1]["url"])
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_401_error(self, mock_session_class):
         """401 Unauthorized response raises with auth error message."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -230,7 +230,7 @@ class TestJobsToolApiCall(JobsToolCase):
             asyncio.run(tool._make_api_call("GET", "/api/2.2/jobs/list"))
         self.assertIn("401", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_403_error(self, mock_session_class):
         """403 Forbidden response raises."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -252,7 +252,7 @@ class TestJobsToolApiCall(JobsToolCase):
             asyncio.run(tool._make_api_call("GET", "/api/2.2/jobs/list"))
         self.assertIn("403", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_404_error(self, mock_session_class):
         """404 Not Found response raises."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -274,7 +274,7 @@ class TestJobsToolApiCall(JobsToolCase):
             asyncio.run(tool._make_api_call("GET", "/api/2.2/jobs/list"))
         self.assertIn("404", str(cm.exception))
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_make_api_call_json_parse_error(self, mock_session_class):
         """200 response with invalid JSON raises."""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -296,3 +296,44 @@ class TestJobsToolApiCall(JobsToolCase):
 
         with self.assertRaisesRegex(Exception, "Invalid JSON response"):
             asyncio.run(tool._make_api_call("GET", "/api/2.2/jobs/list"))
+
+    def test_invalid_json_error_carries_the_body(self):
+        """The body of an unparseable 200 goes into the error, as a failed
+        status's body does (it used to be only in the log)."""
+        tool = DatabricksJobsTool(tool_config=self.tool_config)
+        response = AsyncMock()
+        response.status = 200
+        response.text = AsyncMock(return_value="<html>gateway</html>")
+        response.json = AsyncMock(
+            side_effect=json.JSONDecodeError("Expecting value", "<html>", 0)
+        )
+        response.__aenter__ = AsyncMock(return_value=response)
+        response.__aexit__ = AsyncMock(return_value=None)
+        session = AsyncMock()
+        session.request = MagicMock(return_value=response)
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=None)
+
+        with patch(
+            "src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession",
+            return_value=session,
+        ):
+            with self.assertRaisesRegex(Exception, "Raw response: <html>gateway"):
+                asyncio.run(tool._make_api_call("GET", "/api/2.2/jobs/list"))
+
+    def test_a_request_that_never_answers_is_cut_at_the_timeout(self):
+        """The deadline bounds the whole call (it was aiohttp's total timeout)."""
+        tool = DatabricksJobsTool(tool_config=self.tool_config)
+
+        async def never_answers(*_args, **_kwargs):
+            await asyncio.sleep(60)
+
+        with (
+            patch.object(tool, "_get_auth_headers", AsyncMock(return_value={"A": "b"})),
+            patch(
+                "src.services.tools.databricks_jobs_tool.send_jobs_request",
+                side_effect=never_answers,
+            ),
+        ):
+            with self.assertRaisesRegex(Exception, "API call timed out after"):
+                asyncio.run(tool._make_api_call("GET", "/x", timeout=0.05))

@@ -335,7 +335,7 @@ class TestGetScheduleByIdWithGroupCheck:
         mock_sched = _make_schedule(id=7, group_id="grp-1")
         gc = _make_group_context("grp-1")
         svc.repository.find_by_id = AsyncMock(return_value=mock_sched)
-        with patch("src.services.scheduling.scheduler.ScheduleResponse") as mock_resp:
+        with patch("src.services.scheduling.crud.ScheduleResponse") as mock_resp:
             mock_resp.model_validate.return_value = MagicMock(id=7)
             await svc.get_schedule_by_id_with_group_check(7, gc)
 
@@ -372,7 +372,7 @@ class TestUpdateSchedule:
         mock_sched = _make_schedule(id=3)
         svc.repository.update = AsyncMock(return_value=mock_sched)
         su = _make_schedule_update()
-        with patch("src.services.scheduling.scheduler.ScheduleResponse") as mock_resp:
+        with patch("src.services.scheduling.crud.ScheduleResponse") as mock_resp:
             mock_resp.model_validate.return_value = MagicMock(id=3)
             await svc.update_schedule(3, su)
         svc.repository.update.assert_awaited_once()
@@ -423,7 +423,7 @@ class TestUpdateScheduleWithGroupCheck:
         svc.repository.find_by_id = AsyncMock(return_value=existing)
         svc.repository.update = AsyncMock(return_value=updated)
         su = _make_schedule_update()
-        with patch("src.services.scheduling.scheduler.ScheduleResponse") as mock_resp:
+        with patch("src.services.scheduling.crud.ScheduleResponse") as mock_resp:
             mock_resp.model_validate.return_value = MagicMock(id=10)
             await svc.update_schedule_with_group_check(10, su, gc)
 
@@ -530,7 +530,7 @@ class TestToggleSchedule:
         svc = _make_service()
         mock_sched = _make_schedule(id=1, is_active=False)
         svc.repository.toggle_active = AsyncMock(return_value=mock_sched)
-        with patch("src.services.scheduling.scheduler.ToggleResponse") as mock_tr:
+        with patch("src.services.scheduling.crud.ToggleResponse") as mock_tr:
             mock_tr.model_validate.return_value = MagicMock(is_active=False)
             await svc.toggle_schedule(1)
         svc.repository.toggle_active.assert_awaited_once_with(1)
@@ -568,7 +568,7 @@ class TestToggleScheduleWithGroupCheck:
         toggled = _make_schedule(id=5, is_active=False)
         svc.repository.find_by_id = AsyncMock(return_value=existing)
         svc.repository.toggle_active = AsyncMock(return_value=toggled)
-        with patch("src.services.scheduling.scheduler.ToggleResponse") as mock_tr:
+        with patch("src.services.scheduling.crud.ToggleResponse") as mock_tr:
             mock_tr.model_validate.return_value = MagicMock(is_active=False)
             await svc.toggle_schedule_with_group_check(5, gc)
 

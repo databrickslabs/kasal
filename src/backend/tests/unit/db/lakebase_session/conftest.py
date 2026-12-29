@@ -10,6 +10,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _isolate_lakebase_env(monkeypatch):
     """Reset environment variables and module globals that affect lakebase behaviour."""
+    import src.db.lakebase_credentials as _creds
     import src.db.lakebase_session as _mod
 
     # Save and reset the module-level global factory
@@ -18,8 +19,8 @@ def _isolate_lakebase_env(monkeypatch):
 
     # Reset the SPN creds cache so a populated entry from one test can't make
     # another take the SPN path (the cache is the race-safe fallback).
-    _orig_cache = dict(_mod._SPN_CREDS_CACHE)
-    _mod._SPN_CREDS_CACHE.clear()
+    _orig_cache = dict(_creds._SPN_CREDS_CACHE)
+    _creds._SPN_CREDS_CACHE.clear()
 
     # Remove env vars that change code paths inside lakebase_session
     for _var in (
@@ -39,5 +40,5 @@ def _isolate_lakebase_env(monkeypatch):
     yield
 
     _mod._lakebase_factory = _orig
-    _mod._SPN_CREDS_CACHE.clear()
-    _mod._SPN_CREDS_CACHE.update(_orig_cache)
+    _creds._SPN_CREDS_CACHE.clear()
+    _creds._SPN_CREDS_CACHE.update(_orig_cache)

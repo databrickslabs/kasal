@@ -205,7 +205,7 @@ When the decision model is available to a workspace, the chat model selector off
 - **Every run.** One choke point, `services/execution/config/run_freeze.py`, called by every path that starts a run, before it names the run, writes the history row or starts the worker:
   - `ExecutionService.create_execution` (the Runs API, the chat answer run, A2A `start_run`, deck refinement) calls `freeze`;
   - the scheduler (`scheduling/scheduler.py`), queue triggers (`triggers/queue_consumer_service.py`) and the MCP `ask` tool (`external/invocation.py`) call `resolve`, since they write their own history row;
-  - `/flow-execution` (`flow_builder/flow_runner_service.py`) calls `resolve_mapping` on its dict config.
+  - `/flow-execution` (`flow_builder/flow_runner_service.py`, through `flow_run_records.execution_record`) calls `resolve_mapping` on its dict config.
 
   `services/execution/config/auto_model.py` walks the whole config and replaces `auto` in every model field: `CrewConfig.model`, an agent's `llm` (a key or a `{"model": ...}` dict) and `function_calling_llm`, a flow node's `data.llm`, `inputs.manager_llm` and `inputs.reasoning_llm`, a task's `llm_guardrail.llm_model`, and agents nested in `flow_config`. One decision covers the whole run, so every `auto` gets the same model. A schedule may store `"model": "auto"` on purpose: it is resolved at each run, not when the schedule is saved.
 

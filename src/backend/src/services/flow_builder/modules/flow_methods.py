@@ -16,10 +16,15 @@ from src.services.flow_builder.modules.flow_chain_inputs import (
     previous_output_context,
     store_previous_outputs,
 )
+from src.services.flow_builder.modules.flow_crew_agents import (
+    collect_task_agents,
+    dedupe_agent_task_tools,
+)
 from src.services.flow_builder.modules.flow_crew_run import (
     agents_by_role,
     build_flow_crew,
     capture_cicd_artifact,
+    crew_inputs_from_state,
     crew_kwargs_for,
     flow_state,
     kickoff_flow_crew,
@@ -28,10 +33,12 @@ from src.services.flow_builder.modules.flow_crew_run import (
     prepare_crew_run,
     store_crew_output,
 )
+from src.services.flow_builder.modules.flow_final_answer import extract_final_answer
 from src.services.flow_builder.modules.flow_hitl_gate import create_hitl_gate_method
-from src.services.flow_builder.modules.skipped_crew_output import (
-    restored_output,
-    store_restored_output,
+from src.services.flow_builder.modules.skipped_crew_method import (
+    SkippedCrew,
+    skipped_listener_stub,
+    skipped_start_stub,
 )
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
@@ -39,81 +46,8 @@ from src.services.flow_builder.modules.task_context import (
 )
 from src.services.flow_builder.runtime import listen, start
 
-from .flow_conditions import state_snapshot
-
 # Initialize logger - use flow logger for flow execution
 logger = LoggerManager.get_instance().flow
-
-
-def extract_final_answer(results: Any) -> str:
-    """
-    Extract only the final answer from flow results, excluding the thinking process.
-
-    CrewAI agent outputs often include the full thinking process followed by "Final Answer:".
-    This function extracts only the final answer portion for cleaner context passing between
-    crews in a flow.
-
-    Args:
-        results: Flow results which can be:
-            - List of dicts with 'content' key
-            - CrewOutput/TaskOutput object with 'raw' attribute
-            - String
-            - Other iterable
-
-    Returns:
-        str: The extracted final answer, or the full content if no "Final Answer:" marker found
-    """
-    if not results:
-        return ""
-
-    # Get the first result
-    first_result = results[0] if hasattr(results, "__getitem__") else results
-
-    # Handle list of dicts with 'content' key
-    if isinstance(first_result, list):
-        # Multiple content items - extract final answer from each and join
-        contents = []
-        for item in first_result:
-            if isinstance(item, dict) and "content" in item:
-                content: str = item["content"]
-                # Extract only the Final Answer portion if present
-                if "Final Answer:" in content:
-                    # Get everything after "Final Answer:"
-                    final_answer_part = content.split("Final Answer:")[-1].strip()
-                    contents.append(final_answer_part)
-                elif "Final Answer" in content:
-                    # Handle case without colon
-                    final_answer_part = content.split("Final Answer")[-1].strip()
-                    # Remove leading colon or newline if present
-                    final_answer_part = final_answer_part.lstrip(":").strip()
-                    contents.append(final_answer_part)
-                else:
-                    contents.append(content)
-            elif isinstance(item, str):
-                contents.append(item)
-        return "\n\n".join(contents)
-
-    # Handle dict with 'content' key
-    if isinstance(first_result, dict) and "content" in first_result:
-        content = first_result["content"]
-    # Handle objects with 'raw' attribute (TaskOutput, CrewOutput)
-    elif hasattr(first_result, "raw") and first_result.raw:
-        content = str(first_result.raw)
-    # Handle string
-    elif isinstance(first_result, str):
-        content = first_result
-    else:
-        # Fallback to string conversion
-        content = str(first_result)
-
-    # Extract only the Final Answer portion if present
-    if "Final Answer:" in content:
-        return content.split("Final Answer:")[-1].strip()
-    elif "Final Answer" in content:
-        final_answer_part = content.split("Final Answer")[-1].strip()
-        return final_answer_part.lstrip(":").strip()
-
-    return content
 
 
 async def get_model_context_limits(agent: Any, group_context: Any) -> tuple[int, int]:
@@ -321,99 +255,6 @@ async def configure_flow_crew_memory(
     return crew_kwargs
 
 
-def _dedupe_flow_agent_task_tools(agents: List[Any], task_list: List[Any]) -> None:
-    """Strip an agent's tool when the SAME tool (by name) is on a task it runs.
-
-    Flow crews are assembled from already-built CrewAI ``Agent``/``Task`` objects,
-    so we de-dupe on the instantiated tools' ``.name`` rather than config ids.
-    For each task with an assigned agent, any agent tool whose name also appears
-    among the task's tools is removed from the agent — the task-level instance is
-    the configured, authoritative one. Best-effort: never raises (a flow must run
-    even if this normalization can't be applied).
-
-    BEHAVIOR-PRESERVING GUARD: CrewAI lets a tool-less task inherit its agent's
-    tools. So an agent that also runs a task with NO tools is skipped entirely —
-    stripping its tools would strand that inheriting task. Identical tool set to
-    before for every crew except the exact duplicate case being fixed.
-    """
-    try:
-        # Agents (by identity) that have at least one tool-less task → skip them.
-        agents_with_inheriting_task = set()
-        for task in task_list:
-            agent = getattr(task, "agent", None)
-            if agent is None:
-                continue
-            if not (getattr(task, "tools", None) or []):
-                agents_with_inheriting_task.add(id(agent))
-
-        for task in task_list:
-            agent = getattr(task, "agent", None)
-            if agent is None:
-                continue
-            if id(agent) in agents_with_inheriting_task:
-                continue
-            task_tools = getattr(task, "tools", None) or []
-            agent_tools = getattr(agent, "tools", None) or []
-            if not task_tools or not agent_tools:
-                continue
-            task_tool_names = {
-                getattr(t, "name", None) for t in task_tools if getattr(t, "name", None)
-            }
-            if not task_tool_names:
-                continue
-            kept = [
-                t
-                for t in agent_tools
-                if getattr(t, "name", None) not in task_tool_names
-            ]
-            if len(kept) != len(agent_tools):
-                removed = [
-                    getattr(t, "name", "?")
-                    for t in agent_tools
-                    if getattr(t, "name", None) in task_tool_names
-                ]
-                agent.tools = kept
-                agent_role = getattr(agent, "role", "Unknown")
-                logger.info(
-                    f"[FLOW] Agent '{agent_role}': removed tool(s) {removed} also "
-                    f"present on its task — built at task level with the task's "
-                    f"config (avoids an empty-config duplicate tool instance)."
-                )
-    except Exception as e:  # noqa: BLE001 — normalization must never break a flow
-        logger.debug(f"[FLOW] agent∩task tool de-dupe skipped: {e}")
-
-
-def crew_inputs_from_state(flow: Any) -> Dict[str, Any]:
-    """The flow's state, as inputs for a crew it is about to run.
-
-    The missing link between a flow receiving a value and that value MEANING
-    anything. A flow merges its inputs into state, but a crew interpolates
-    `{placeholders}` from the inputs passed to ITS kickoff — and both crew call
-    sites passed none. Observed on a real run: `topic="swiss news"` reached flow
-    state correctly, and the crew then executed a task that still read
-    "related to a specified {topic}" literally, searched for whatever its memory
-    suggested, and returned a raw tool payload.
-
-    ``id`` is dropped: it is the checkpoint handle, not something a task should
-    ever interpolate.
-
-    Best-effort — a flow with no state, or a state that is not a mapping, simply
-    passes nothing, exactly as before.
-    """
-    # `state_snapshot` takes the UNION of model_dump, __pydantic_extra__ and
-    # vars() rather than the first that works, and that difference is load
-    # bearing. Pydantic only routes an undeclared name into __pydantic_extra__
-    # when `getattr` RAISES; `items` is a live method on DictLikeState, so
-    # `state["items"] = [...]` — what merge_parsed_json writes whenever a crew
-    # emits a top-level JSON array — lands in plain __dict__ and model_dump
-    # never sees it. A crew interpolating `{items}` then got nothing.
-    return {
-        key: value
-        for key, value in state_snapshot(getattr(flow, "state", None)).items()
-        if key != "id"  # the checkpoint handle, never something a task reads
-    }
-
-
 def attach_memory_seams(crew: Any, crew_label: str, request: str | None = None) -> None:
     """Wire runtime recall + per-task persistence onto an already-built crew.
 
@@ -450,55 +291,6 @@ def attach_memory_seams(crew: Any, crew_label: str, request: str | None = None) 
             )
     except Exception as mem_err:
         logger.warning(f"Flow crew memory wiring skipped (non-fatal): {mem_err}")
-
-
-def collect_task_agents(task_list: List[Any]) -> List[Any]:
-    """Unique agents assigned to ``task_list``, in first-seen task order.
-
-    Deliberately not ``list(set(t.agent for t in task_list))``: the engine's
-    ``Agent`` is a non-frozen Pydantic model, so Pydantic sets ``__hash__ = None``
-    and ``set()`` raises ``TypeError: unhashable type: 'Agent'`` — every flow with
-    a listener or router died there. Identity de-dupe via ``id()`` matches
-    ``_dedupe_flow_agent_task_tools`` above, and preserving task order makes the
-    derived crew name (``agents[0].role``) deterministic rather than dependent on
-    set iteration order. Tasks with no agent are skipped instead of contributing a
-    ``None`` to the crew's agent list.
-    """
-    agents: List[Any] = []
-    seen = set()
-    for task in task_list:
-        agent = getattr(task, "agent", None)
-        if agent is None or id(agent) in seen:
-            continue
-        seen.add(id(agent))
-        agents.append(agent)
-    return agents
-
-
-def _emit_checkpoint_restored(crew_name: str, output: Any) -> None:
-    """Put a restored crew on the trace, marked as restored.
-
-    A skipped crew used to emit nothing, so a resumed run's timeline showed
-    only the part that re-ran and read as a partial job. This gives it a row
-    of its own — ``crew_checkpoint_restored`` — rather than a synthetic
-    completion event, so the trace shows the whole flow WITHOUT claiming the
-    crew executed.
-
-    Fail-open: a trace row is never worth failing a run for.
-    """
-    try:
-        from src.core.events import event_bus
-        from src.core.events.types import CrewCheckpointRestoredEvent
-
-        event_bus.emit(
-            None,
-            CrewCheckpointRestoredEvent(crew_name=crew_name, output=output),
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning(
-            f"Could not emit checkpoint-restored event for '{crew_name}' "
-            f"(non-fatal): {e}"
-        )
 
 
 def _crew_identity(crew_name: Optional[str], task_list: Any) -> Optional[str]:
@@ -664,7 +456,7 @@ class FlowMethodFactory:
             # this in CrewPreparation, but flow crews bypass that, so apply the
             # same normalization here on the built Agent/Task objects (match by
             # tool .name; the task instance is authoritative, so strip the agent's).
-            _dedupe_flow_agent_task_tools(agents, task_list)
+            dedupe_agent_task_tools(agents, task_list)
             logger.info(
                 "Total unique agents: %d, tasks: %d", len(agents), len(task_list)
             )
@@ -830,11 +622,8 @@ class FlowMethodFactory:
             agents = collect_task_agents(runtime_tasks)
             log_agents_without_tools(agents)
             # The crew name from the flow config, else the first agent's role.
-            listener_crew_name = crew_name or (
-                agents[0].role
-                if agents and getattr(agents[0], "role", None)
-                else "Listener Crew"
-            )
+            first_role = getattr(agents[0], "role", None) if agents else None
+            listener_crew_name = crew_name or first_role or "Listener Crew"
             logger.info(
                 "Creating listener crew '%s' with %d agents and %d tasks",
                 listener_crew_name,
@@ -943,80 +732,10 @@ class FlowMethodFactory:
         Returns:
             A decorated async method that returns the checkpoint output
         """
-        logger.info(
-            "Creating SKIP method '%s' for crew '%s' (sequence: %s)",
-            method_name,
-            crew_name,
-            crew_sequence,
-        )
-        if checkpoint_output is not None:
-            logger.info(
-                "  📦 Checkpoint output provided: %s...", str(checkpoint_output)[:200]
-            )
-
-        def restore(flow: Any, previous_output: Any, *, listener: bool) -> Any:
-            logger.info("Method: %s", method_name)
-            logger.info("This crew was already completed in a previous execution")
-            # The checkpoint output from the database (passed by the flow
-            # builder), else what a persisted state holds (a listener's own
-            # input last), else the placeholder.
-            output = restored_output(
-                flow,
-                checkpoint_output,
-                method_name=method_name,
-                crew_name=crew_name,
-                crew_sequence=crew_sequence,
-                previous_output=previous_output,
-            )
-            store_restored_output(
-                flow, output, method_name, crew_name, as_previous=listener
-            )
-            _emit_checkpoint_restored(crew_name, output)
-            logger.info("=" * 80)
-            return output
-
+        skip = SkippedCrew(method_name, crew_name, crew_sequence, checkpoint_output)
         if is_starting_point:
-
-            @start()
-            async def skipped_starting_method(self: Any) -> Any:
-                logger.info("=" * 80)
-                logger.info(
-                    "⏭️  CHECKPOINT RESUME: Skipping crew '%s' (sequence: %s)",
-                    crew_name,
-                    crew_sequence,
-                )
-                return restore(self, None, listener=False)
-
-            # Set metadata on both wrapper AND wrapped function
-            skipped_starting_method.__name__ = method_name
-            skipped_starting_method.__qualname__ = method_name
-            skipped_starting_method._meth.__name__ = method_name
-            skipped_starting_method._meth.__qualname__ = method_name
-            return skipped_starting_method
-
-        @listen(method_condition)
-        async def skipped_listener_method(
-            self: Any, previous_output: Any = None
-        ) -> Any:
-            logger.info("=" * 80)
-            logger.info(
-                "⏭️  CHECKPOINT RESUME: Skipping listener crew '%s' (sequence: %s)",
-                crew_name,
-                crew_sequence,
-            )
-            logger.info("Listening to: %s", method_condition)
-            logger.info(
-                "Previous output received: %s...",
-                str(previous_output)[:200] if previous_output else "None",
-            )
-            return restore(self, previous_output, listener=True)
-
-        # Set metadata on both wrapper AND wrapped function
-        skipped_listener_method.__name__ = method_name
-        skipped_listener_method.__qualname__ = method_name
-        skipped_listener_method._meth.__name__ = method_name
-        skipped_listener_method._meth.__qualname__ = method_name
-        return skipped_listener_method
+            return skipped_start_stub(skip)
+        return skipped_listener_stub(skip, method_condition)
 
     # The HITL gate lives in flow_hitl_gate; kept here so every flow method is
     # built through this one factory.

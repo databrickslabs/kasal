@@ -13,7 +13,8 @@ Two shapes, and mixing them up is a 400:
   is REJECTED; depth is ``output_config: {"effort": ...}``, a SIBLING of
   ``thinking``, not a key inside it.
 
-This file exists because ``_thinking_for`` had no tests, and two bugs lived in it:
+This file exists because ``thinking_for`` (then ``OpenAICompletion._thinking_for``)
+had no tests, and two bugs lived in it:
 
 1. It returned early unless ``thinking_budget_tokens`` was set — but that is the
    one field an adaptive model rejects, so its real knob (``thinking_effort``)
@@ -31,6 +32,7 @@ only decides whether we can see work already being billed.
 import pytest
 
 from src.core.llm.transport.completion import OpenAICompletion
+from src.core.llm.transport.thinking import thinking_for
 
 ADAPTIVE = "databricks-claude-fable-5"
 MANUAL = "databricks-claude-sonnet-4-5"
@@ -41,7 +43,10 @@ def _shape(model: str, **kwargs):
     """``(thinking, params)`` for a model + config, from a fresh max_tokens."""
     llm = OpenAICompletion(model=model, **kwargs)
     params = {"max_tokens": 2000}
-    return llm._thinking_for(params), params
+    thinking = thinking_for(
+        llm.model, llm.thinking_budget_tokens, llm.thinking_effort, params
+    )
+    return thinking, params
 
 
 class TestAdaptiveModels:
@@ -168,13 +173,13 @@ def test_the_transport_shapes_every_catalogue_model_as_the_registry_says():
     """The request builder keeps its own model tuples. A Claude model the
     registry knows as adaptive but the tuple misses gets no `thinking` block,
     so its effort setting is silently dropped (claude-haiku-5-5 would have)."""
-    from src.core.llm.transport import completion
+    from src.core.llm.transport import thinking
     from src.seeds.model_configs import DEFAULT_MODELS
 
     for key, config in DEFAULT_MODELS.items():
         served = str(config["name"]).lower()
-        mode = completion.thinking_mode(served) or completion.thinking_mode(key)
-        adaptive = any(n in served for n in completion._THINKING_ADAPTIVE_MODELS)
-        manual = any(n in served for n in completion._THINKING_BUDGET_MODELS)
+        mode = thinking.thinking_mode(served) or thinking.thinking_mode(key)
+        adaptive = any(n in served for n in thinking._THINKING_ADAPTIVE_MODELS)
+        manual = any(n in served for n in thinking._THINKING_BUDGET_MODELS)
         assert adaptive == (mode == "adaptive"), key
         assert manual == (mode == "manual"), key

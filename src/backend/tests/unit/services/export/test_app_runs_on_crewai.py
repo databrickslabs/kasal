@@ -81,14 +81,14 @@ class TestTheAdaptersAreShipped:
         import tomllib
         from pathlib import Path
 
-        from src.services.export import databricks_app_exporter
+        from src.services.export import app_tools
 
-        backend = Path(databricks_app_exporter.__file__).resolve().parents[3]
+        backend = Path(app_tools.__file__).resolve().parents[3]
         deps = tomllib.loads((backend / "pyproject.toml").read_text())["project"][
             "dependencies"
         ]
         platform = [d.split("==", 1)[1] for d in deps if d.startswith("crewai==")]
-        assert platform == [databricks_app_exporter._CREWAI_PIN]
+        assert platform == [app_tools.CREWAI_PIN]
         bundle = (crewai_app_bundle / "pyproject.toml").read_text()
         assert f'"crewai=={platform[0]}"' in bundle
 

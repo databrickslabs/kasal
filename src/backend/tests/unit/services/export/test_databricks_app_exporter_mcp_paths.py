@@ -2,7 +2,7 @@
 
 A Databricks-managed server is emitted host-relative and pinned to
 streamable-http; the exported app then gives it the app's Databricks identity
-(``agent_server/agent.py`` ``_mcp_param``). Anything else is third-party: it
+(``agent_server/mcp_connect.py`` ``mcp_param``). Anything else is third-party: it
 keeps its absolute URL and needs its own ``<NAME>_MCP_TOKEN``.
 
 Unity Gateway MCP services (``/ai-gateway/mcp-services/...``, Genie One's GA
@@ -11,6 +11,8 @@ home among them) are Databricks-managed exactly like ``/api/2.0/mcp/...``.
 
 import pytest
 
+from src.services.export.app_mcp import mcp_block
+from src.services.export.app_tools import env_keys
 from src.services.export.databricks_app_exporter import DatabricksAppExporter
 
 HOST = "https://workspace.example.com"
@@ -34,34 +36,30 @@ def exporter():
         (f"{HOST}/api/2.0/mcp/sql", "/api/2.0/mcp/sql"),
     ],
 )
-def test_databricks_managed_urls_are_host_relative_and_streamable(
-    exporter, url, relative
-):
+def test_databricks_managed_urls_are_host_relative_and_streamable(url, relative):
     # server_type "sse" proves the transport is pinned, not copied.
-    block = exporter._mcp_block(
-        [{"name": "managed", "server_url": url, "server_type": "sse"}]
-    )
+    block = mcp_block([{"name": "managed", "server_url": url, "server_type": "sse"}])
     assert block == f'    ("managed", "{relative}", "streamable-http"),\n'
 
 
-def test_databricks_managed_urls_need_no_mcp_token(exporter):
+def test_databricks_managed_urls_need_no_mcp_token():
     servers = [
         {"name": "Genie One", "server_url": GENIE_ONE},
         {"name": "Genie Space", "server_url": f"{HOST}/api/2.0/mcp/genie/01ef"},
     ]
-    assert exporter._env_keys([], servers) == "# (none required for this crew)\n"
+    assert env_keys([], servers) == "# (none required for this crew)\n"
 
 
-def test_third_party_urls_stay_absolute_and_need_a_token(exporter):
+def test_third_party_urls_stay_absolute_and_need_a_token():
     server = {
         "name": "Acme Tools",
         "server_url": "https://acme.example.com/mcp",
         "server_type": "streamable",
     }
-    assert exporter._mcp_block([server]) == (
+    assert mcp_block([server]) == (
         '    ("Acme Tools", "https://acme.example.com/mcp", "streamable-http"),\n'
     )
-    assert exporter._env_keys([], [server]) == "# ACME_TOOLS_MCP_TOKEN=\n"
+    assert env_keys([], [server]) == "# ACME_TOOLS_MCP_TOKEN=\n"
 
 
 @pytest.mark.asyncio

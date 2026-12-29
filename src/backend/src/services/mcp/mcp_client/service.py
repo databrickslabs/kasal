@@ -1,8 +1,5 @@
-import asyncio
 import logging
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
-from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,168 +23,15 @@ from src.schemas.mcp import (
     MCPTestConnectionResponse,
     MCPToggleResponse,
 )
+from src.services.mcp.mcp_client.connection_check import (
+    SSE,
+    STREAMABLE_HTTP,
+    run_connection_test,
+)
 from src.utils.encryption_utils import EncryptionUtils
 from src.utils.permissions import is_system_admin
 
 logger = logging.getLogger(__name__)
-
-
-def _refuse_foreign_mcp_host(
-    server_url: str, auth_context: Any
-) -> Optional[MCPTestConnectionResponse]:
-    """A failed test result if the workspace credential must not go to ``server_url``.
-
-    Same rule as a run (``mcp_integration``): only the credential's own
-    workspace host or a Databricks App of that workspace (audit V3-2).
-    """
-    if not auth_context or not getattr(auth_context, "token", None):
-        return None
-    from src.core.exceptions import ForbiddenError
-    from src.services.databricks.workspace.host_guard import (
-        assert_mcp_credential_host,
-    )
-
-    try:
-        assert_mcp_credential_host(server_url, auth_context.workspace_url)
-    except ForbiddenError:
-        return MCPTestConnectionResponse(
-            success=False,
-            message=(
-                "Databricks authentication is only sent to this workspace's own "
-                "host or its Databricks Apps; use an API key for this server"
-            ),
-        )
-    return None
-
-
-def _root_error_message(exc: BaseException) -> str:
-    """The message of the error that actually failed the connection test.
-
-    The MCP clients run inside an anyio task group, so a failed connect surfaces
-    as "unhandled errors in a TaskGroup (1 sub-exception)". That text tells the
-    user nothing; the first leaf of the exception group is the real cause
-    (refused connection, 404, TLS error, ...). Non-group errors pass through.
-    """
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        exc = exc.exceptions[0]
-    return str(exc) or type(exc).__name__
-
-
-_DATABRICKS_AUTH_TYPES = ("databricks_obo", "databricks_spn")
-
-
-def _tool_count(tools_result: object) -> int:
-    tools = getattr(tools_result, "tools", None)
-    return len(tools) if tools else 0
-
-
-async def _list_tools_over_sse(
-    server_url: str, headers: Optional[Dict[str, str]], timeout: int
-) -> int:
-    """Connect with the official MCP SSE client; the number of tools it lists."""
-    from mcp import ClientSession
-    from mcp.client.sse import sse_client
-
-    async with sse_client(server_url, headers=headers, timeout=timeout) as (
-        read_stream,
-        write_stream,
-    ):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            tool_count = _tool_count(await session.list_tools())
-            logger.info(f"SSE connection test successful - found {tool_count} tools")
-            return tool_count
-
-
-async def _list_tools_over_streamable_http(
-    server_url: str, headers: Optional[Dict[str, str]], timeout: int
-) -> int:
-    """Connect with the official MCP Streamable HTTP client; the tools it lists."""
-    from mcp import ClientSession
-    from mcp.client.streamable_http import streamablehttp_client
-
-    async with streamablehttp_client(server_url, headers=headers, timeout=timeout) as (
-        read_stream,
-        write_stream,
-        _,
-    ):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            tool_count = _tool_count(await session.list_tools())
-            logger.info(
-                f"Streamable HTTP connection test successful - found {tool_count} tools"
-            )
-            return tool_count
-
-
-def _sse_databricks_headers(token: str) -> Dict[str, str]:
-    return {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-        "Accept": "text/event-stream",
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-    }
-
-
-def _bearer_header(token: str) -> Dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-@dataclass(frozen=True)
-class _Transport:
-    """What differs between testing an SSE and a Streamable HTTP server."""
-
-    label: str  # in the log lines and in the result message
-    auth_label: str  # in the Databricks-auth log lines
-    databricks_headers: Callable[[str], Dict[str, str]]
-    list_tools: Callable[[str, Optional[Dict[str, str]], int], Awaitable[int]]
-
-
-_SSE = _Transport(
-    label="SSE",
-    auth_label="MCP test",
-    databricks_headers=_sse_databricks_headers,
-    list_tools=_list_tools_over_sse,
-)
-_STREAMABLE_HTTP = _Transport(
-    label="Streamable HTTP",
-    auth_label="MCP streamable test",
-    databricks_headers=_bearer_header,
-    list_tools=_list_tools_over_streamable_http,
-)
-
-
-def _https_refusal(
-    test_data: MCPTestConnectionRequest,
-) -> Optional[MCPTestConnectionResponse]:
-    """Automatic Databricks credentials are only ever sent over HTTPS."""
-    if (
-        test_data.api_key
-        or test_data.auth_type not in _DATABRICKS_AUTH_TYPES
-        or urlparse(test_data.server_url).scheme.lower() == "https"
-    ):
-        return None
-    return MCPTestConnectionResponse(
-        success=False,
-        message="Automatic Databricks authentication requires HTTPS",
-    )
-
-
-def _failure_response(
-    exc: Exception, error_msg: str, timeout_seconds: int
-) -> MCPTestConnectionResponse:
-    """What a failed connection test tells the user, by what the error says."""
-    lowered = error_msg.lower()
-    if "401" in error_msg or "403" in error_msg or "unauthorized" in lowered:
-        message = "Authentication failed - please check your API key"
-    elif "timeout" in lowered or isinstance(exc, asyncio.TimeoutError):
-        message = f"Connection timed out after {timeout_seconds} seconds"
-    elif "connect" in lowered or "refused" in lowered:
-        message = f"Failed to connect: {error_msg}"
-    else:
-        message = f"Error testing connection: {error_msg}"
-    return MCPTestConnectionResponse(success=False, message=message)
 
 
 class MCPService:
@@ -788,76 +632,13 @@ class MCPService:
         self, test_data: MCPTestConnectionRequest
     ) -> MCPTestConnectionResponse:
         """Test connection to an SSE MCP server using the official MCP SSE client."""
-        return await self._run_connection_test(test_data, _SSE)
+        return await run_connection_test(test_data, SSE)
 
     async def _test_streamable_connection(
         self, test_data: MCPTestConnectionRequest
     ) -> MCPTestConnectionResponse:
         """Test connection to a Streamable HTTP MCP server using the official MCP client."""
-        return await self._run_connection_test(test_data, _STREAMABLE_HTTP)
-
-    async def _run_connection_test(
-        self, test_data: MCPTestConnectionRequest, transport: _Transport
-    ) -> MCPTestConnectionResponse:
-        """Connect, list the server's tools, and report the outcome."""
-        logger.info(
-            f"Starting {transport.label} connection test to: {test_data.server_url}"
-        )
-        refusal = _https_refusal(test_data)
-        if refusal:
-            return refusal
-        headers = await self._connection_test_headers(test_data, transport)
-        if isinstance(headers, MCPTestConnectionResponse):
-            return headers
-
-        try:
-            tool_count = await transport.list_tools(
-                test_data.server_url,
-                headers if headers else None,
-                test_data.timeout_seconds,
-            )
-        except Exception as e:
-            error_msg = _root_error_message(e)
-            logger.error(
-                f"{transport.label} connection test failed: {type(e).__name__}: {error_msg}",
-                exc_info=True,
-            )
-            return _failure_response(e, error_msg, test_data.timeout_seconds)
-        return MCPTestConnectionResponse(
-            success=True,
-            message=f"Successfully connected to MCP {transport.label} server ({tool_count} tools available)",
-        )
-
-    @staticmethod
-    async def _connection_test_headers(
-        test_data: MCPTestConnectionRequest, transport: _Transport
-    ) -> Union[Dict[str, str], MCPTestConnectionResponse]:
-        """The test's request headers, or a refusal to send the credential."""
-        headers: Dict[str, str] = {}
-        if test_data.api_key:
-            headers["Authorization"] = f"Bearer {test_data.api_key}"
-            logger.debug("Added API key authentication to headers")
-        elif test_data.auth_type in _DATABRICKS_AUTH_TYPES:
-            try:
-                from src.utils.databricks_auth import get_auth_context
-
-                # For SPN, skip OBO (user_token=None); for OBO, would pass user_token
-                auth_context = await get_auth_context(user_token=None)
-                refusal = _refuse_foreign_mcp_host(test_data.server_url, auth_context)
-                if refusal:
-                    return refusal
-                if auth_context and auth_context.token:
-                    headers = transport.databricks_headers(auth_context.token)
-                    logger.debug(
-                        f"Using {auth_context.auth_method} authentication for {transport.auth_label}"
-                    )
-                else:
-                    logger.warning(
-                        f"No Databricks auth context available for {transport.auth_label}"
-                    )
-            except Exception as e:
-                logger.warning(f"Failed to get Databricks auth headers: {e}")
-        return headers
+        return await run_connection_test(test_data, STREAMABLE_HTTP)
 
     async def get_settings(self) -> MCPSettingsResponse:
         """

@@ -10,6 +10,17 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from src.core.logger import LoggerManager
 from src.services.agent_builder import task_wiring
 from src.services.agent_builder.agent_adapter import create_agent
+from src.services.agent_builder.agent_lookup import find_agent_by_reference
+from src.services.agent_builder.crew_agent_config import (
+    apply_crew_reasoning,
+    apply_task_mcp_servers,
+    dedupe_agent_task_tools,
+)
+from src.services.agent_builder.crew_construction import construct_crew
+from src.services.agent_builder.crew_memory_wiring import (
+    log_memory_summary,
+    wire_crew_memory,
+)
 from src.services.agent_builder.task_adapter import is_data_missing
 from src.services.agent_builder.task_wiring import TaskConfig, WiredTask
 from src.services.execution.config.crew_config_builder import CrewConfigBuilder
@@ -168,160 +179,19 @@ class CrewPreparation:
             return False
 
     def _find_agent_by_reference(self, agent_reference: str) -> Optional[Any]:
-        """
-        Find an agent by various reference formats.
-
-        Args:
-            agent_reference: Agent reference (name, ID, role, or prefixed ID)
-
-        Returns:
-            Agent instance or None if not found
-        """
-        logger.info(
-            f"[_find_agent_by_reference] Looking for agent: '{agent_reference}'"
+        """The built agent a task's reference names (see ``agent_lookup``)."""
+        return find_agent_by_reference(
+            self.agents, self.config.get("agents", []), agent_reference
         )
-        logger.info(
-            f"[_find_agent_by_reference] Available agents: {list(self.agents.keys())}"
-        )
-
-        if not agent_reference or agent_reference == "unknown":
-            logger.info(
-                "[_find_agent_by_reference] Returning None for unknown/empty reference"
-            )
-            return None
-
-        # Try direct lookup first
-        agent = self.agents.get(agent_reference)
-        if agent:
-            logger.info(
-                f"[_find_agent_by_reference] Found by direct lookup: {agent_reference}"
-            )
-            return agent
-
-        # If reference starts with 'agent_agent-', extract the UUID part and try lookup
-        if agent_reference.startswith("agent_agent-"):
-            # Extract UUID: 'agent_agent-47b50da8-bfa2-41c9-8d0f-19c063f5c9c0' -> '47b50da8-bfa2-41c9-8d0f-19c063f5c9c0'
-            uuid_part = agent_reference[12:]  # Remove 'agent_agent-' prefix
-
-            # Try to find agent by matching the UUID in the stored agent keys
-            for agent_key, stored_agent in self.agents.items():
-                # Check if the stored agent key contains this UUID
-                if uuid_part in agent_key:
-                    logger.info(
-                        f"Found agent by UUID match: {agent_reference} -> {agent_key}"
-                    )
-                    return stored_agent
-
-        # If still not found, try to match by agent role in the original config
-        # This handles cases where the task references an agent ID but we stored by role
-        for agent_config in self.config.get("agents", []):
-            agent_id = agent_config.get("id", "")
-            if agent_id == agent_reference:
-                # Found the config, now find the corresponding stored agent
-                agent_name = agent_config.get(
-                    "name", agent_config.get("id", agent_config.get("role", ""))
-                )
-                stored_agent = self.agents.get(agent_name)
-                if stored_agent:
-                    logger.info(
-                        f"Found agent by config ID match: {agent_reference} -> {agent_name}"
-                    )
-                    return stored_agent
-
-        logger.warning(f"Could not find agent for reference: {agent_reference}")
-        return None
 
     def _dedupe_agent_task_tools(self) -> None:
         """Strip an agent's tool when the SAME tool is also on a task it runs.
 
-        A tool defined at BOTH agent and task level is built twice — once by
-        ``_create_agents`` (using the AGENT's ``tool_configs``) and once by
-        ``_create_tasks`` (using the TASK's ``tool_configs``). CrewAI then exposes
-        two same-named tools to the LLM during that task, and it may pick the
-        agent-level instance — which typically carries an EMPTY config (the UI
-        stores tool configuration on the task node), so a config-driven tool like
-        the Pipeline Config Generator fails with "workspace_id ... required" even
-        though the task is configured correctly.
-
-        The task-level instance is the configured, authoritative one, so we drop
-        the duplicate from the agent. An agent-only tool (no task overrides it) is
-        left untouched — this only removes genuine agent∩task duplicates.
-
-        BEHAVIOR-PRESERVING GUARD: CrewAI lets a task with an EMPTY tools list
-        inherit its agent's tools (task.py check_tools). So if an agent also runs a
-        task that lists NO tools, that task depends on inheriting the agent's tool
-        — stripping it would remove a tool that task needs. We therefore skip
-        de-dupe entirely for any agent that has at least one tool-less task, and
-        only strip tools an agent shares with its OWN tasks. This keeps the tool
-        set the LLM sees identical to before for every crew except the exact
-        duplicate case we're fixing.
-
-        Pure config normalization, no DB access — safe across the subprocess
-        boundary. Ids are compared as strings (the config mixes ints and strings).
+        The task-level instance carries the task's configuration; see
+        ``crew_agent_config.dedupe_agent_task_tools`` for the guard that keeps
+        tools a tool-less task inherits.
         """
-        agents = self.config.get("agents", [])
-        tasks = self.config.get("tasks", [])
-        if not agents or not tasks:
-            return
-
-        # Map each agent (by every reference form a task might use) → tool ids on
-        # the tasks assigned to it.
-        def _agent_refs(agent_config: Dict[str, Any]) -> set:
-            refs = set()
-            for k in ("id", "name", "role"):
-                v = agent_config.get(k)
-                if v:
-                    refs.add(str(v))
-            return refs
-
-        task_tools_by_agent_ref: Dict[str, set] = {}
-        # Agent refs that have a task relying on tool inheritance (task tools empty).
-        agent_refs_with_inheriting_task: set = set()
-        for task_config in tasks:
-            agent_ref = task_config.get("agent")
-            if not agent_ref:
-                continue
-            t_tools = {
-                str(t) for t in (task_config.get("tools") or []) if t is not None
-            }
-            if not t_tools:
-                # This task carries no tools → at runtime it inherits the agent's
-                # tools. Do NOT strip anything from that agent.
-                agent_refs_with_inheriting_task.add(str(agent_ref))
-                continue
-            task_tools_by_agent_ref.setdefault(str(agent_ref), set()).update(t_tools)
-
-        if not task_tools_by_agent_ref:
-            return
-
-        for agent_config in agents:
-            agent_tools = agent_config.get("tools") or []
-            if not agent_tools:
-                continue
-            refs = _agent_refs(agent_config)
-            # Skip agents any of whose tasks rely on tool inheritance.
-            if refs & agent_refs_with_inheriting_task:
-                continue
-            # Union of task tools across every reference form this agent answers to.
-            task_tool_ids: set = set()
-            for ref in refs:
-                task_tool_ids |= task_tools_by_agent_ref.get(ref, set())
-            if not task_tool_ids:
-                continue
-
-            kept = [t for t in agent_tools if str(t) not in task_tool_ids]
-            removed = [t for t in agent_tools if str(t) in task_tool_ids]
-            if removed:
-                agent_name = agent_config.get(
-                    "name", agent_config.get("role", agent_config.get("id", "unknown"))
-                )
-                logger.info(
-                    f"[CrewPreparation] Agent '{agent_name}': removed tool(s) "
-                    f"{removed} also present on its task(s) — they are built at "
-                    f"task level with the task's configuration (avoids an "
-                    f"empty-config duplicate tool instance)."
-                )
-                agent_config["tools"] = kept
+        dedupe_agent_task_tools(self.config)
 
     async def _create_agents(self) -> bool:
         """
@@ -378,46 +248,17 @@ class CrewPreparation:
                         f"[CrewPreparation] Agent {agent_name} has NO knowledge_sources"
                     )
 
-                # Add MCP requirements from assigned tasks to agent config
-                # Try multiple keys: collect_agent_mcp_requirements() uses
-                # _resolve_agent_reference() which returns the config-level ID
-                # (e.g. "agent_agent-xxx"), but agent_id here may be the Kasal
-                # UUID resolved via _lookup_kasal_agent_uuid_via_service().
-                agent_mcp_servers = (
-                    agent_mcp_requirements.get(agent_id, [])
-                    or agent_mcp_requirements.get(config_agent_id, [])
-                    or agent_mcp_requirements.get(agent_name, [])
+                # Try the Kasal UUID, the config id and the name: the requirements
+                # are keyed by the config-level reference (e.g. "agent_agent-xxx").
+                apply_task_mcp_servers(
+                    agent_config,
+                    agent_mcp_requirements,
+                    (agent_id, config_agent_id, agent_name),
+                    agent_name,
                 )
-                if agent_mcp_servers:
-                    logger.info(
-                        f"Agent {agent_name} will have MCP servers from tasks: {agent_mcp_servers}"
-                    )
-                    if "tool_configs" not in agent_config:
-                        agent_config["tool_configs"] = {}
-                    agent_config["tool_configs"]["MCP_SERVERS"] = {
-                        "servers": agent_mcp_servers
-                    }
-
-                # Propagate the crew-level reasoning budget to each agent. Reasoning is
-                # the MODEL's native reasoning budget (there is no plan/replan loop), and
-                # it is applied per agent to the agent's own LLM by the shared agent
-                # builder (kernel/agent_builder._apply_reasoning_effort).
-                crew_config = self.config.get("crew", {})
-                if crew_config.get("reasoning") and "reasoning" not in agent_config:
-                    agent_config["reasoning"] = True
-                    logger.info(
-                        f"Agent {agent_name}: Enabling reasoning from crew-level config"
-                    )
-                # Effort level ({"reasoning_effort": "low"|"medium"|"high"}) set in the
-                # sidebar Reasoning section.
-                if (
-                    crew_config.get("reasoning_config")
-                    and "reasoning_config" not in agent_config
-                ):
-                    agent_config["reasoning_config"] = crew_config["reasoning_config"]
-                    logger.info(
-                        f"Agent {agent_name}: Applying crew-level reasoning_config {crew_config['reasoning_config']}"
-                    )
+                apply_crew_reasoning(
+                    agent_config, self.config.get("crew", {}), agent_name
+                )
 
                 agent = await create_agent(
                     agent_key=agent_name,
@@ -704,223 +545,29 @@ class CrewPreparation:
             self.custom_embedder = custom_embedder
             self.embedder_config = embedder_config
 
-            # 5. Fetch and setup memory backend
-            # CRITICAL: Use consistent defaults - memory is enabled by default
-            memory_enabled = crew_kwargs.get("memory", True)
-            should_disable_memory = not memory_enabled
-
-            logger.info("=" * 80)
-            logger.info("MEMORY BACKEND CONFIGURATION FLOW")
-            logger.info("=" * 80)
-            logger.info(f"crew_kwargs['memory'] = {crew_kwargs.get('memory')}")
-            logger.info(f"memory_enabled = {memory_enabled}")
-            logger.info(f"should_disable_memory = {should_disable_memory}")
-
-            memory_backend_config = None
-            if memory_enabled and not should_disable_memory:
-                logger.info(
-                    "Memory is enabled - fetching memory backend config from database..."
-                )
-                memory_backend_config = (
-                    await memory_service.fetch_memory_backend_config()
-                )
-                if memory_backend_config:
-                    logger.info(
-                        f"Successfully fetched memory backend config: {memory_backend_config.get('backend_type')}"
-                    )
-                else:
-                    logger.warning("fetch_memory_backend_config returned None")
-            else:
-                logger.info(
-                    f"Skipping memory backend fetch: memory_enabled={memory_enabled}, should_disable_memory={should_disable_memory}"
-                )
-
-            # If no config found, create default
-            if not memory_backend_config and memory_enabled:
-                memory_backend_config = {
-                    "backend_type": "default",
-                }
-                logger.info(
-                    "Created default memory backend configuration (local SQLite store)"
-                )
-
-            # 6. Generate crew ID and setup storage
-            crew_id = memory_service.generate_crew_id()
-            memory_service.setup_storage_directory(crew_id, memory_backend_config)
-
-            # 7. Check if all memory types disabled
-            if config_builder.check_memory_disabled_by_backend_config(
-                memory_backend_config
-            ):
-                crew_kwargs["memory"] = False
-                should_disable_memory = True
-                logger.info(
-                    "Found 'Disabled Configuration' - ignoring database config and using default memory"
-                )
-
-            # 8. Configure memory (CrewAI 1.10+)
-            memory_enabled = (
-                crew_kwargs.get("memory", True) and not should_disable_memory
+            # 5-8. Memory backend, storage directory and unified memory
+            memory = await wire_crew_memory(
+                crew_kwargs, memory_service, config_builder, custom_embedder
             )
-            logger.info(
-                "Step 8 - Configure unified memory: memory_enabled=%s, memory_backend_config=%s",
-                memory_enabled,
-                memory_backend_config is not None,
-            )
-            if memory_enabled and memory_backend_config:
-                backend_type = memory_backend_config.get("backend_type")
-                embedder_for_backend = (
-                    custom_embedder
-                    if backend_type in ("databricks", "lakebase")
-                    else crew_kwargs.get("embedder")
-                )
-                logger.info(
-                    "Creating unified storage (backend=%s, custom_embedder=%s)",
-                    backend_type,
-                    embedder_for_backend is not None,
-                )
-
-                unified_storage = await memory_service.create_unified_storage(
-                    memory_backend_config,
-                    crew_id,
-                    embedder_for_backend,
-                )
-                logger.info(
-                    "Unified storage: %s",
-                    (
-                        type(unified_storage).__name__
-                        if unified_storage
-                        else "crewai-default"
-                    ),
-                )
-
-                from src.schemas.memory_backend import (
-                    MemoryBackendConfig as MemBackConfig,
-                )
-
-                memory_config = MemBackConfig(**memory_backend_config)
-
-                # Resolve the optional memory-analysis LLM override into a fully
-                # configured instance (provider prefix + creds) so CrewAI Memory
-                # doesn't fall back to an unconfigured OpenAI LLM and 401.
-                memory_llm_override = await memory_service.resolve_memory_llm_override(
-                    memory_config
-                )
-
-                crew_kwargs = memory_service.configure_crew_memory_components(
-                    crew_kwargs,
-                    memory_config,
-                    unified_storage,
-                    crew_id,
-                    custom_embedder,
-                    memory_llm_override=memory_llm_override,
-                )
+            crew_kwargs = memory.crew_kwargs
 
             # 9. Add optional parameters
             crew_kwargs = config_builder.add_optional_parameters(crew_kwargs)
             crew_kwargs = await config_builder.add_llm_parameters(crew_kwargs)
 
             # 10. Handle memory disabling
-            if should_disable_memory:
+            if memory.disable_memory:
                 crew_kwargs = config_builder.disable_memory_completely(crew_kwargs)
 
             # 11. Log configuration
-            config_builder.log_memory_configuration(crew_kwargs, memory_backend_config)
+            config_builder.log_memory_configuration(crew_kwargs, memory.backend_config)
+            log_memory_summary(crew_kwargs, memory.backend_config)
 
-            logger.info("=" * 80)
-            logger.info("MEMORY BACKEND SUMMARY (FINAL)")
-            logger.info("=" * 80)
-            actual_backend = (
-                memory_backend_config.get("backend_type", "unknown")
-                if memory_backend_config
-                else "default (local SQLite)"
-            )
-            logger.info("Backend Type: %s", actual_backend)
-            resolved_memory = crew_kwargs.get("memory")
-            logger.info(
-                "Unified Memory: %s",
-                (
-                    type(resolved_memory).__name__
-                    if resolved_memory not in (True, False, None)
-                    else resolved_memory
-                ),
-            )
-            if (
-                memory_backend_config
-                and memory_backend_config.get("backend_type") == "databricks"
-            ):
-                db_config = memory_backend_config.get("databricks_config")
-                if db_config:
-                    memory_index = (
-                        getattr(db_config, "memory_index", None)
-                        if not isinstance(db_config, dict)
-                        else db_config.get("memory_index")
-                    )
-                    logger.info(
-                        "Databricks unified memory index: %s", memory_index or "N/A"
-                    )
-            logger.info("=" * 80)
+            # 12. No provider key goes into os.environ (LLMManager passes each).
 
-            # 13. No provider key goes into os.environ (LLMManager passes each).
-
-            # 14. Create crew instance with error handling
-            # NOTE: knowledge_sources no longer used - we use DatabricksKnowledgeSearchTool instead
-            logger.info(f"Creating Crew with kwargs: {list(crew_kwargs.keys())}")
-            try:
-                self.crew = active_harness().build_crew(**crew_kwargs)
-            except (TypeError, Exception) as e:
-                # Handle both TypeError and Pydantic ValidationError
-                error_msg = str(e)
-                logger.warning(f"Crew creation failed with error: {error_msg}")
-
-                # Try to extract the problematic field from the error message
-                if (
-                    "unexpected keyword argument" in error_msg
-                    or "validation error" in error_msg.lower()
-                ):
-                    # Common problematic fields that might not be supported in all CrewAI versions
-                    problematic_keys = [
-                        "tracing",
-                        "embedder",
-                        "reasoning_llm",
-                    ]
-
-                    # Try removing each problematic key one at a time
-                    for key in problematic_keys:
-                        if key in crew_kwargs:
-                            logger.warning(
-                                f"Removing potentially unsupported Crew kwarg '{key}' and retrying"
-                            )
-                            crew_kwargs.pop(key, None)
-                            try:
-                                self.crew = active_harness().build_crew(**crew_kwargs)
-                                logger.info(
-                                    f"Successfully created crew after removing '{key}'"
-                                )
-                                break
-                            except Exception as retry_err:
-                                logger.debug("%s retry failed: %s", key, retry_err)
-
-                    if not self.crew:
-                        # If still failing, try with minimal kwargs
-                        logger.warning("Trying crew creation with minimal kwargs")
-                        minimal_kwargs = {
-                            "agents": crew_kwargs.get("agents", []),
-                            "tasks": crew_kwargs.get("tasks", []),
-                            "process": crew_kwargs.get("process"),
-                            "verbose": crew_kwargs.get("verbose", True),
-                            "memory": crew_kwargs.get("memory", False),
-                        }
-                        # For hierarchical process, manager_llm or manager_agent is required
-                        if "manager_llm" in crew_kwargs:
-                            minimal_kwargs["manager_llm"] = crew_kwargs["manager_llm"]
-                        elif "manager_agent" in crew_kwargs:
-                            minimal_kwargs["manager_agent"] = crew_kwargs[
-                                "manager_agent"
-                            ]
-                        self.crew = active_harness().build_crew(**minimal_kwargs)
-                else:
-                    raise
+            # 13. Create the crew, dropping kwargs the engine version rejects.
+            # knowledge_sources is not used: DatabricksKnowledgeSearchTool is.
+            self.crew = construct_crew(active_harness(), crew_kwargs)
 
             if not self.crew:
                 logger.error("Failed to create crew")

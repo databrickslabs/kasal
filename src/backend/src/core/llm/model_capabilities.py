@@ -22,7 +22,7 @@ belongs here, added as a field. It began as reasoning-only and was renamed when
 sampling refusals landed, because the narrow name was already misleading.
 
 Lives in ``core/llm/`` and not ``services/llm/`` deliberately: the transport
-(``core/llm/transport/completion.py``) is the consumer, and ``core`` must never
+(``core/llm/transport/thinking.py``) is the consumer, and ``core`` must never
 import ``services`` (see ``src/services/CLAUDE.md`` — that contract is currently
 clean for ``core`` and import-linter enforces it). This module is pure data plus
 pure lookups: no I/O, no DB, no session.
@@ -307,7 +307,7 @@ _GPT5_XHIGH = ModelCapability(
     note=(
         f"{_GPT5_NO_TEXT} Additionally, gpt-5.6* on OpenAI's own endpoint "
         "rejects reasoning_effort alongside function tools and requires "
-        "'none' — see _TOOLS_REJECT_REASONING_EFFORT_RE in transport/completion."
+        "'none' — see _TOOLS_REJECT_REASONING_EFFORT_RE in transport/thinking."
     ),
 )
 

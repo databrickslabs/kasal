@@ -112,27 +112,27 @@ one another engineer can name:
 - **Keep the public import path stable.** Re-export from the package
   `__init__.py` / `index.ts` so call sites do not churn.
 
-**Known offenders.** Roughly 30 source files are over the 1500 ceiling (28 on
-2026-09-26; the number drifts every week), so there is no
-hand-maintained table here — a list that long goes stale the week it is written
-(the previous one named 8 files, three of them under paths that no longer existed).
-Ask the tree instead:
+**Known offenders.** No source file is over the 1500 ceiling, and three are
+over the 800 target (2026-12-29). There is no hand-maintained table here: a list
+goes stale the week it is written (an earlier one named 8 files, three of them
+under paths that no longer existed). Ask the tree instead:
 
 ```bash
 # worst offenders, source only
 find src/backend/src src/frontend/src \( -name '*.py' -o -name '*.ts' -o -name '*.tsx' \) \
   ! -path '*/node_modules/*' ! -name '*.test.*' -exec wc -l {} + \
-  | sort -rn | awk '$1 > 1500 && $2 != "total"' | head -40
+  | sort -rn | awk '$1 > 800 && $2 != "total"' | head -40
 ```
 
 The `$2 != "total"` matters: `wc -l` emits a `total` row per batch, and without
 it the count reads one too high — which is exactly how the number above was
 previously wrong.
 
-The heaviest are the PowerBI semantic-model tools,
-`services/agent_builder/process_executor.py`, `services/tools/tool_factory.py`
-and `services/execution/service.py` (roughly 2,100-3,000 lines). Do not add
-to any file already over the ceiling; shrink it when you are in it.
+The three over the target are `services/mlflow/mlflow_setup.py` and
+`utils/databricks_auth.py`, where what is left is broad "tracing / auth must
+never fail" catches that tests pin, and the frontend
+`features/executions/trace/lib/traceEventProcessors.ts`. Do not add to a file
+over the target; shrink it when you are in it.
 
 Counts drift with every commit: treat the files above as "which files", not as
 current sizes, and run the command when the number matters.

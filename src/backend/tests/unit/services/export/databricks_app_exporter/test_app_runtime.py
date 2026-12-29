@@ -205,15 +205,15 @@ class TestDatabricksAppModes:
 
     @pytest.mark.asyncio
     async def test_mode_constants_and_extraction(self, exporter, crew_data):
-        agent = exported_files(await exporter.export(crew_data, {}))[
-            "agent_server/agent.py"
-        ]
-        assert 'VALID_MODES = ("chat", "research", "deep")' in agent
-        assert 'DEFAULT_MODE = os.environ.get("CREW_MODE", "research")' in agent
-        assert 'FAST_MAX_ITER = int(os.environ.get("FAST_MAX_ITER", "5"))' in agent
+        files = exported_files(await exporter.export(crew_data, {}))
+        settings = files["agent_server/answer_settings.py"]
+        assert 'VALID_MODES = ("chat", "research", "deep")' in settings
+        assert 'DEFAULT_MODE = os.environ.get("CREW_MODE", "research")' in settings
+        assert 'FAST_MAX_ITER = int(os.environ.get("FAST_MAX_ITER", "5"))' in settings
         # The request's custom_inputs.mode selects the depth.
-        assert "def _extract_mode(request)" in agent
-        assert 'ci.get("mode") in VALID_MODES' in agent
+        assert "def extract_mode(request: ResponsesAgentRequest)" in settings
+        assert 'ci.get("mode") in VALID_MODES' in settings
+        assert "mode = extract_mode(request)" in files["agent_server/agent.py"]
 
     @pytest.mark.asyncio
     async def test_mode_drives_reasoning_and_never_planning(self, exporter, crew_data):
@@ -233,10 +233,15 @@ class TestDatabricksAppModes:
         OpenAI-compatible models, which fail its structured StepObservation schema."""
         files = exported_files(await exporter.export(crew_data, {}))
         agent = files["agent_server/agent.py"]
-        assert 'REASONING_ENABLED = os.environ.get("AGENT_REASONING"' in agent
+        settings = files["agent_server/answer_settings.py"]
+        assert (
+            'REASONING_ENABLED = _env_flag("AGENT_REASONING", _REASONING_DEFAULT)'
+            in settings
+        )
+        assert "return os.environ.get(name, default).strip().lower()" in settings
         assert (
             '_REASONING_DEFAULT = "false" if os.environ.get("LOCAL_LLM_BASE_URL")'
-            in agent
+            in settings
         )
         # Reasoning is gated by the toggle AND the mode.
         assert 'reasoning=REASONING_ENABLED and mode in ("research", "deep")' in agent
@@ -244,15 +249,15 @@ class TestDatabricksAppModes:
 
     @pytest.mark.asyncio
     async def test_fast_deep_tool_split(self, exporter, crew_data):
-        agent = exported_files(await exporter.export(crew_data, {}))[
-            "agent_server/agent.py"
-        ]
-        # Deep-only MCP tools are dropped in chat/research, kept in deep.
-        assert "FAST_MODE_DISABLED_TOOLS" in agent
-        assert 'os.environ.get("FAST_MODE_DISABLED_TOOLS", "")' in agent
-        # Always-off tools are independent of mode.
-        assert 'os.environ.get("MCP_DISABLED_TOOLS", "")' in agent
         files = exported_files(await exporter.export(crew_data, {}))
+        settings = files["agent_server/answer_settings.py"]
+        # Deep-only MCP tools are dropped in chat/research, kept in deep.
+        assert "FAST_MODE_DISABLED_TOOLS" in settings
+        assert '_env_names("FAST_MODE_DISABLED_TOOLS")' in settings
+        assert 'os.environ.get(name, "").split(",")' in settings
+        # Always-off tools are independent of mode.
+        assert '_env_names("MCP_DISABLED_TOOLS")' in settings
+        assert "disabled_mcp_tools(current_mode())" in files["agent_server/agent.py"]
         assert "FAST_MODE_DISABLED_TOOLS" in files[".env.example"]
 
     @pytest.mark.asyncio

@@ -40,6 +40,9 @@ RUN_LOGGERS = (
     "src.services.agent_builder.execution_runner",  # Add execution runner logger
     "src.services.knowledge.databricks_service",  # Add knowledge service logger for search debugging
     "src.services.tools.tool_factory",  # Tool factory creation + config injection logs
+    # Its builders and credential plumbing: a sibling package, so not a child
+    # of the tool_factory logger above.
+    "src.services.tools.tool_factory_utils",
     "src.services.tools.databricks_jobs_tool",  # Add Databricks jobs tool logger
     "src.services.agent_builder.task_adapter",  # Task tool resolution logs
     "src.services.agent_builder.agent_adapter",  # Agent tool resolution logs

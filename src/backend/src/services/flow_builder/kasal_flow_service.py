@@ -25,7 +25,7 @@ def _engine_flow_config(
     *,
     flow_id: Optional[str],
     run_name: Optional[str],
-    resume: Tuple[Optional[str], Optional[int], Optional[int]],
+    resume: Tuple[Optional[str], Optional[Union[int, str]], Optional[int]],
 ) -> Dict[str, object]:
     """The flow config handed to the engine, rebuilt from ``config``.
 
@@ -90,7 +90,7 @@ class KasalFlowService:
         group_context: Any = None,
         user_token: Optional[str] = None,
         resume_from_flow_uuid: Optional[str] = None,
-        resume_from_execution_id: Optional[int] = None,
+        resume_from_execution_id: Optional[Union[int, str]] = None,
         resume_from_crew_sequence: Optional[int] = None,
     ) -> Dict[str, Any]:
         """

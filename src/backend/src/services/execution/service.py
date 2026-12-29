@@ -45,6 +45,7 @@ from src.services.execution import (
     run_reads,
     run_resume,
     run_stop,
+    run_worker,
 )
 from src.services.execution.config import run_freeze
 from src.services.execution.flow_name_inputs import extract_flow_name_inputs
@@ -58,8 +59,6 @@ from src.services.execution.stored_inputs import mask_run_inputs
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
-crew_logger = LoggerManager.get_instance().crew
-exec_logger = LoggerManager.get_instance().crew
 
 
 class ExecutionService(RunRecordService):
@@ -261,43 +260,13 @@ class ExecutionService(RunRecordService):
         model: Optional[str],
         group_context: Optional[GroupContext] = None,
     ) -> None:
-        """Generate the descriptive run name OFF the critical path and apply it.
-
-        The naming completion used to be awaited inline in create_execution,
-        adding a full LLM roundtrip (1-10+s on reasoning models) before every
-        run could start. The run starts under a placeholder instead; this task
-        renames it in the DB and the in-memory registry when the LLM returns.
-        Failures are non-fatal — the placeholder simply remains.
-        """
-        try:
-            name_service = ExecutionNameService.create(None)
-            request = ExecutionNameGenerationRequest(
-                agents_yaml=agents_yaml, tasks_yaml=tasks_yaml, model=model
-            )
-            response = await name_service.generate_execution_name(
-                request, group_context
-            )
-            new_name = (response.name or "").strip()
-            if not new_name:
-                return
-
-            from src.services.execution.status import ExecutionStatusService
-
-            await ExecutionStatusService.update_run_name(execution_id, new_name)
-
-            # Keep the in-memory fallback (used when the DB row is missing)
-            # consistent with the renamed record.
-            mem_entry = ExecutionService.executions.get(execution_id)
-            if mem_entry is not None:
-                mem_entry["run_name"] = new_name
-        except Exception as e:
-            crew_logger.warning(
-                "[ExecutionService] Deferred run-name generation failed for %s "
-                "(placeholder name kept): %s",
-                execution_id,
-                e,
-                exc_info=True,
-            )
+        """Rename the run from the LLM, off the critical path (``run_worker``)."""
+        await run_worker.rename_run(
+            ExecutionService.executions,
+            execution_id,
+            run_worker.RunNaming(agents_yaml, tasks_yaml, model),
+            group_context,
+        )
 
     @staticmethod
     def sanitize_for_database(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -396,54 +365,16 @@ class ExecutionService(RunRecordService):
         execution_id: str, status: str, result: Optional[Dict[str, Any]] = None
     ) -> None:
         """
-        Update execution status in the database.
+        Update execution status in the database (see ``run_worker``).
 
         Args:
             execution_id: String ID of the execution
             status: New status for the execution
             result: Optional result data
         """
-        try:
-            # Use ExecutionStatusService to update status
-            from src.services.execution.status import ExecutionStatusService
-
-            # Sanitize result for database storage if needed
-            update_data: Dict[str, Any] = {"status": status}
-            if result:
-                update_data["result"] = ExecutionService.sanitize_for_database(result)
-
-            # Update execution status using the service
-            # No need to use create_and_run_loop here since execute_db_operation_smart
-            # already handles event loop isolation
-            success = await ExecutionStatusService.update_status(
-                job_id=execution_id,
-                status=status,
-                message=f"Status updated to {status}",
-                result=result,
-            )
-
-            if not success:
-                exec_logger.error(
-                    f"Failed to update execution {execution_id} status to {status}"
-                )
-            else:
-                exec_logger.info(f"Updated execution {execution_id} status to {status}")
-                # Clean up in-memory entry once terminal status is persisted to DB
-                terminal_statuses = {
-                    ExecutionStatus.COMPLETED.value,
-                    ExecutionStatus.FAILED.value,
-                    ExecutionStatus.STOPPED.value,
-                    ExecutionStatus.CANCELLED.value,
-                    ExecutionStatus.REJECTED.value,
-                }
-                if status in terminal_statuses:
-                    ExecutionService.executions.pop(execution_id, None)
-                    exec_logger.debug(
-                        f"Cleaned up in-memory execution entry for {execution_id}"
-                    )
-
-        except Exception as e:
-            exec_logger.exception("Error updating execution status: %s", e)
+        await run_worker.record_run_status(
+            ExecutionService.executions, execution_id, status, result
+        )
 
     async def list_executions(
         self,
@@ -678,114 +609,11 @@ class ExecutionService(RunRecordService):
         group_context: Optional[GroupContext],
     ) -> None:
         """Start the run's worker: a FastAPI background task, else an asyncio task."""
-        logger = run_launch.launch_logger(execution_type)
-        if background_tasks:
-
-            async def run_execution_task() -> None:
-                # Use context-aware logger based on execution type
-                task_logger = (
-                    LoggerManager.get_instance().flow
-                    if execution_type.lower() == "flow"
-                    else LoggerManager.get_instance().crew
-                )
-                task_logger.info(
-                    "[run_execution_task] Background task started for execution_id: %s",
-                    execution_id,
-                )
-                try:
-                    task_logger.debug(
-                        "[run_execution_task] Calling ExecutionService.run_crew_execution "
-                        "for execution_id: %s",
-                        execution_id,
-                    )
-                    await ExecutionService.run_crew_execution(
-                        execution_id=execution_id,
-                        config=config,
-                        execution_type=execution_type,
-                        group_context=group_context,
-                        # A BackgroundTask runs in the request's task, with the
-                        # request session still OPEN: None goes through
-                        # routed_scoped_session, which reuses it, and the router
-                        # commits the run's writes when the request ends.
-                        session=None,
-                    )
-                    task_logger.info(
-                        "[run_execution_task] ExecutionService.run_crew_execution completed "
-                        "for execution_id: %s",
-                        execution_id,
-                    )
-                except Exception as task_error:
-                    # This catches errors that escape run_crew_execution (e.g., if it re-raises)
-                    task_logger.exception(
-                        "[run_execution_task] Error escaped from "
-                        "ExecutionService.run_crew_execution for execution_id: %s: %s",
-                        execution_id,
-                        str(task_error),
-                    )
-                    # Fallback: Attempt to update status if the status update in run_crew_execution failed
-                    task_logger.error(
-                        "[run_execution_task] Fallback: Attempting to update status to FAILED "
-                        "for execution_id: %s due to escaped task error.",
-                        execution_id,
-                    )
-                    try:
-                        await ExecutionStatusService.update_status(
-                            job_id=execution_id,
-                            status="failed",
-                            message=f"Execution failed due to error: {str(task_error)}",
-                        )
-                        task_logger.info(
-                            "[run_execution_task] Fallback: Successfully committed FAILED status "
-                            "for %s due to escaped task error.",
-                            execution_id,
-                        )
-                    except Exception as status_ex:
-                        task_logger.exception(
-                            "[run_execution_task] Fallback: Failed to update status for %s: %s",
-                            execution_id,
-                            status_ex,
-                        )
-                task_logger.info(
-                    "[run_execution_task] Background task finished for execution_id: %s",
-                    execution_id,
-                )
-
-            background_tasks.add_task(run_execution_task)
-            logger.info(
-                "[ExecutionService.create_execution] Added run_execution_task to FastAPI "
-                "BackgroundTasks for execution_id: %s",
-                execution_id,
-            )
-            return
-
-        # Fallback using asyncio.create_task
-        logger.warning(
-            "[ExecutionService.create_execution] FastAPI BackgroundTasks not available "
-            "for %s, using asyncio.create_task.",
-            execution_id,
-        )
-        task = asyncio.create_task(
-            ExecutionService._run_in_background(
-                execution_id=execution_id,
-                config=config,
-                execution_type=execution_type,
-                group_context=group_context,
-                # None, not self.session: a spawned task must route its
-                # own session, never reuse the request's connection.
-                session=None,
-            )
-        )
-        # Store the task reference so we can cancel it later
-        if execution_id in ExecutionService.executions:
-            ExecutionService.executions[execution_id]["task"] = task
-            logger.debug(
-                "[ExecutionService.create_execution] Stored asyncio task reference for %s",
-                execution_id,
-            )
-        logger.info(
-            "[ExecutionService.create_execution] Launched _run_in_background task via "
-            "asyncio for execution_id: %s",
-            execution_id,
+        run_worker.schedule_run(
+            ExecutionService,
+            background_tasks,
+            run_worker.RunStart(execution_id, config, execution_type, group_context),
+            ExecutionService.executions,
         )
 
     @staticmethod
@@ -805,34 +633,10 @@ class ExecutionService(RunRecordService):
             config: Configuration for the execution
             execution_type: Type of execution (crew or flow)
         """
-        # Use a separate logger instance potentially if needed, or reuse exec_logger
-        task_logger = LoggerManager.get_instance().crew
-        task_logger.info(
-            f"[_run_in_background] Asyncio background task started for execution_id: {execution_id}"
-        )
-        try:
-            task_logger.debug(
-                f"[_run_in_background] Calling ExecutionService.run_crew_execution for execution_id: {execution_id}"
-            )
-            await ExecutionService.run_crew_execution(
-                execution_id=execution_id,
-                config=config,
-                execution_type=execution_type,
-                group_context=group_context,
-                session=session,
-            )
-            task_logger.info(
-                f"[_run_in_background] ExecutionService.run_crew_execution completed for execution_id: {execution_id}"
-            )
-        except Exception as e:
-            task_logger.error(
-                f"[_run_in_background] Error during ExecutionService.run_crew_execution for execution_id: {execution_id}: {str(e)}",
-                exc_info=True,
-            )
-            # Note: No explicit FAILED status update here, assuming run_crew_execution handles its internal errors
-            # and updates status before raising, or the session rollback handles cleanup.
-        task_logger.info(
-            f"[_run_in_background] Asyncio background task finished for execution_id: {execution_id}"
+        await run_worker.run_in_background(
+            ExecutionService,
+            run_worker.RunStart(execution_id, config, execution_type, group_context),
+            session,
         )
 
     # Which terminal states are resumable now lives in

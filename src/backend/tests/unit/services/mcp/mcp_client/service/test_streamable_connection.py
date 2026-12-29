@@ -7,6 +7,7 @@ import pytest
 
 from src.schemas.mcp import MCPTestConnectionRequest
 from src.services.mcp.mcp_client.service import MCPService
+from src.utils.auth_store import AuthStoreNotRegistered
 
 from .support import mock_auth_context, mock_mcp_session
 
@@ -20,28 +21,13 @@ async def test_streamable_connection_success():
 
     mock_session = mock_mcp_session(tool_count=3)
 
-    with (
-        patch("src.services.mcp.mcp_client.service.streamablehttp_client", create=True),
-        patch("src.services.mcp.mcp_client.service.ClientSession", create=True),
-    ):
-        # Patch the inline imports used by the method
+    # The MCP client is imported inside the call: patch it where it is defined.
+    with patch("mcp.client.streamable_http.streamablehttp_client") as real_mock:
+        with patch("mcp.ClientSession") as real_cs:
+            real_mock.return_value.__aenter__.return_value = (Mock(), Mock(), None)
+            real_cs.return_value.__aenter__.return_value = mock_session
 
-        mock_connect_cm = AsyncMock()
-        mock_connect_cm.__aenter__.return_value = (Mock(), Mock(), None)
-        mock_cs_cm = AsyncMock()
-        mock_cs_cm.__aenter__.return_value = mock_session
-
-        with patch.dict("sys.modules", {}):
-            with patch("mcp.client.streamable_http.streamablehttp_client") as real_mock:
-                with patch("mcp.ClientSession") as real_cs:
-                    real_mock.return_value.__aenter__.return_value = (
-                        Mock(),
-                        Mock(),
-                        None,
-                    )
-                    real_cs.return_value.__aenter__.return_value = mock_session
-
-                    res = await svc._test_streamable_connection(req)
+            res = await svc._test_streamable_connection(req)
 
     assert res.success is True
     assert "3 tools" in res.message
@@ -105,6 +91,9 @@ async def test_streamable_connection_spn_auth_success():
 
     assert res.success is True
     assert "2 tools" in res.message
+    # The workspace credential was sent.
+    sent = mock_connect.call_args.kwargs["headers"]
+    assert sent["Authorization"] == "Bearer spn-token"
 
 
 @pytest.mark.asyncio
@@ -137,7 +126,9 @@ async def test_streamable_connection_spn_auth_fails():
 
 
 @pytest.mark.asyncio
-async def test_streamable_connection_spn_auth_exception():
+async def test_streamable_connection_with_no_auth_store_fails_closed():
+    """get_auth_context's one error propagates: a process that never registered
+    the auth store must not test the server as if no credential existed."""
     svc = MCPService(session=SimpleNamespace())
     req = MCPTestConnectionRequest(
         server_url="https://example.com/mcp",
@@ -146,23 +137,16 @@ async def test_streamable_connection_spn_auth_exception():
         auth_type="databricks_spn",
     )
 
-    mock_session = mock_mcp_session(tool_count=1)
-
     with patch(
-        "src.utils.databricks_auth.get_auth_context", new_callable=AsyncMock
-    ) as mock_auth:
-        mock_auth.side_effect = RuntimeError("import error")
+        "src.utils.databricks_auth.get_auth_context",
+        new_callable=AsyncMock,
+        side_effect=AuthStoreNotRegistered("not registered"),
+    ):
         with patch("mcp.client.streamable_http.streamablehttp_client") as mock_connect:
-            with patch("mcp.ClientSession") as mock_cs:
-                mock_connect.return_value.__aenter__.return_value = (
-                    Mock(),
-                    Mock(),
-                    None,
-                )
-                mock_cs.return_value.__aenter__.return_value = mock_session
-                res = await svc._test_streamable_connection(req)
+            with pytest.raises(AuthStoreNotRegistered):
+                await svc._test_streamable_connection(req)
 
-    assert res.success is True
+    mock_connect.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -229,6 +213,9 @@ async def test_streamable_connection_obo_auth_success():
 
     assert res.success is True
     assert "4 tools" in res.message
+    # The workspace credential was sent.
+    sent = mock_connect.call_args.kwargs["headers"]
+    assert sent["Authorization"] == "Bearer obo-token"
     mock_auth.assert_awaited_once_with(user_token=None)
 
 

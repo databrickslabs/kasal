@@ -5,12 +5,10 @@ This module provides functions for CRUD operations on execution traces.
 """
 
 import json
-import typing
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import Text, and_, case, cast, delete, func, or_
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import Text, and_, case, cast, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -20,6 +18,7 @@ from src.core.process_role import in_run_subprocess
 from src.models.execution_history import ExecutionHistory
 from src.models.execution_trace import ExecutionTrace
 from src.repositories.base_repository import BaseRepository
+from src.repositories.execution_trace.deletion import ExecutionTraceDeletion
 
 # Get logger from the centralized logging system
 logger = LoggerManager.get_instance().system
@@ -33,7 +32,7 @@ def _span_age_seconds(created_at: Optional[datetime]) -> float:
     return (now - created_at).total_seconds()
 
 
-class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
+class ExecutionTraceRepository(ExecutionTraceDeletion, BaseRepository[ExecutionTrace]):
     """Repository class for handling ExecutionTrace database operations."""
 
     def __init__(self, session: AsyncSession):
@@ -46,7 +45,8 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
         super().__init__(ExecutionTrace, session)
         self.session = session
 
-    # Methods that require an existing session (primarily for internal use)
+    # Every method uses self.session — the one handed to the constructor — and
+    # never acquires its own; the caller owns the transaction.
 
     async def outputs_containing(self, job_id: str, needle: str) -> List[Any]:
         """This run's trace outputs whose serialised form contains ``needle``.
@@ -203,7 +203,7 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
             logger.error(f"Database error creating execution trace: {str(e)}")
             raise
 
-    async def _get_by_id(self, trace_id: int) -> Optional[ExecutionTrace]:
+    async def get_by_id(self, trace_id: int) -> Optional[ExecutionTrace]:
         """
         Get an execution trace by ID.
 
@@ -219,11 +219,11 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
             return result.scalars().first()
         except SQLAlchemyError as e:
             logger.error(
-                f"Database error retrieving execution trace {trace_id}: {str(e)}"
+                "Database error retrieving execution trace %s: %s", trace_id, e
             )
             raise
 
-    async def _get_by_run_id(
+    async def get_by_run_id(
         self,
         run_id: int,
         limit: Optional[int] = None,
@@ -264,7 +264,7 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
             return list(result.scalars().all())
         except SQLAlchemyError as e:
             logger.error(
-                f"Database error retrieving traces for run_id {run_id}: {str(e)}"
+                "Database error retrieving traces for run_id %s: %s", run_id, e
             )
             raise
 
@@ -331,7 +331,7 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
         )
         return list(result.tuples().all())
 
-    async def _get_by_job_id(
+    async def get_by_job_id(
         self,
         job_id: str,
         limit: Optional[int] = None,
@@ -386,11 +386,11 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
             return list(result.scalars().all())
         except SQLAlchemyError as e:
             logger.error(
-                f"Database error retrieving traces for job_id {job_id}: {str(e)}"
+                "Database error retrieving traces for job_id %s: %s", job_id, e
             )
             raise
 
-    async def _get_all_traces(
+    async def get_all_traces(
         self, limit: Optional[int] = None, offset: Optional[int] = 0
     ) -> Tuple[List[ExecutionTrace], int]:
         """
@@ -422,92 +422,8 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
 
             return traces, total_count
         except SQLAlchemyError as e:
-            logger.error(f"Database error retrieving all traces: {str(e)}")
+            logger.error("Database error retrieving all traces: %s", e)
             raise
-
-    async def _delete_by_id(self, trace_id: int) -> int:
-        """
-        Delete an execution trace by ID.
-
-        Args:
-            trace_id: ID of the trace to delete
-
-        Returns:
-            Number of deleted records (0 or 1)
-        """
-        try:
-            stmt = delete(ExecutionTrace).where(ExecutionTrace.id == trace_id)
-            result = await self.session.execute(stmt)
-            await self.session.flush()
-            return typing.cast("CursorResult[Any]", result).rowcount
-        except SQLAlchemyError as e:
-            await self.session.rollback()
-            logger.error(f"Database error deleting trace {trace_id}: {str(e)}")
-            raise
-
-    async def _delete_by_run_id(self, run_id: int) -> int:
-        """
-        Delete all execution traces by run_id.
-
-        Args:
-            run_id: Run ID to filter by
-
-        Returns:
-            Number of deleted records
-        """
-        try:
-            stmt = delete(ExecutionTrace).where(ExecutionTrace.run_id == run_id)
-            result = await self.session.execute(stmt)
-            await self.session.flush()
-            return typing.cast("CursorResult[Any]", result).rowcount
-        except SQLAlchemyError as e:
-            await self.session.rollback()
-            logger.error(
-                f"Database error deleting traces for run_id {run_id}: {str(e)}"
-            )
-            raise
-
-    async def _delete_by_job_id(self, job_id: str) -> int:
-        """
-        Delete all execution traces by job_id.
-
-        Args:
-            job_id: Job ID to filter by
-
-        Returns:
-            Number of deleted records
-        """
-        try:
-            stmt = delete(ExecutionTrace).where(ExecutionTrace.job_id == job_id)
-            result = await self.session.execute(stmt)
-            await self.session.flush()
-            return typing.cast("CursorResult[Any]", result).rowcount
-        except SQLAlchemyError as e:
-            await self.session.rollback()
-            logger.error(
-                f"Database error deleting traces for job_id {job_id}: {str(e)}"
-            )
-            raise
-
-    async def _delete_all(self) -> int:
-        """
-        Delete all execution traces.
-
-        Returns:
-            Number of deleted records
-        """
-        try:
-            stmt = delete(ExecutionTrace)
-            result = await self.session.execute(stmt)
-            await self.session.flush()
-            return typing.cast("CursorResult[Any]", result).rowcount
-        except SQLAlchemyError as e:
-            await self.session.rollback()
-            logger.error(f"Database error deleting all traces: {str(e)}")
-            raise
-
-    # Public methods. They use self.session — the one handed to the constructor —
-    # and never acquire their own; the caller owns the transaction.
 
     async def create(
         self,
@@ -565,65 +481,6 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
 
         # Create the trace with the existing job
         return await self._create(trace_data)
-
-    async def get_by_id(self, trace_id: int) -> Optional[ExecutionTrace]:
-        """
-        Get an execution trace by ID.
-
-        Args:
-            trace_id: ID of the trace to retrieve
-
-        Returns:
-            ExecutionTrace if found, None otherwise
-        """
-        return await self._get_by_id(trace_id)
-
-    async def get_by_run_id(
-        self,
-        run_id: int,
-        limit: Optional[int] = None,
-        offset: Optional[int] = 0,
-        since_id: Optional[int] = None,
-    ) -> List[ExecutionTrace]:
-        """
-        Get execution traces by run_id.
-
-        Args:
-            run_id: Run ID to filter by
-            limit: Maximum number of traces to return
-            offset: Number of traces to skip
-            since_id: Incremental cursor — only traces with id greater than this
-
-        Returns:
-            List of ExecutionTrace records
-        """
-        return await self._get_by_run_id(run_id, limit, offset, since_id)
-
-    async def get_by_job_id(
-        self,
-        job_id: str,
-        limit: Optional[int] = None,
-        offset: Optional[int] = 0,
-        since_id: Optional[int] = None,
-        event_type_prefix: Optional[str] = None,
-    ) -> List[ExecutionTrace]:
-        """
-        Get execution traces by job_id.
-
-        Args:
-            job_id: Job ID to filter by
-            limit: Maximum number of traces to return
-            offset: Number of traces to skip
-            since_id: Incremental cursor — only traces with id greater than this
-            event_type_prefix: Only traces whose event_type starts with this
-                (e.g. ``memory_`` for a run's memory reads and writes)
-
-        Returns:
-            List of ExecutionTrace records
-        """
-        return await self._get_by_job_id(
-            job_id, limit, offset, since_id, event_type_prefix
-        )
 
     async def get_by_group_ids(
         self,
@@ -714,88 +571,6 @@ class ExecutionTraceRepository(BaseRepository[ExecutionTrace]):
         except SQLAlchemyError as e:
             logger.error(
                 f"Database error retrieving state events for job_id {job_id}: {str(e)}"
-            )
-            raise
-
-    async def get_all_traces(
-        self, limit: Optional[int] = None, offset: Optional[int] = 0
-    ) -> Tuple[List[ExecutionTrace], int]:
-        """
-        Get all execution traces with pagination.
-
-        Args:
-            limit: Maximum number of traces to return
-            offset: Number of traces to skip
-
-        Returns:
-            Tuple of (list of ExecutionTrace records, total count)
-        """
-        return await self._get_all_traces(limit, offset)
-
-    async def delete_by_id(self, trace_id: int) -> int:
-        """
-        Delete an execution trace by ID.
-
-        Args:
-            trace_id: ID of the trace to delete
-
-        Returns:
-            Number of deleted records (0 or 1)
-        """
-        return await self._delete_by_id(trace_id)
-
-    async def delete_by_run_id(self, run_id: int) -> int:
-        """
-        Delete all execution traces by run_id.
-
-        Args:
-            run_id: Run ID to filter by
-
-        Returns:
-            Number of deleted records
-        """
-        return await self._delete_by_run_id(run_id)
-
-    async def delete_by_job_id(self, job_id: str) -> int:
-        """
-        Delete all execution traces by job_id.
-
-        Args:
-            job_id: Job ID to filter by
-
-        Returns:
-            Number of deleted records
-        """
-        return await self._delete_by_job_id(job_id)
-
-    async def delete_all(self) -> int:
-        """
-        Delete all execution traces.
-
-        Returns:
-            Number of deleted records
-        """
-        return await self._delete_all()
-
-    async def delete_older_than(self, cutoff: datetime) -> int:
-        """
-        Delete all execution traces older than a cutoff date.
-
-        Args:
-            cutoff: Delete records with created_at before this datetime
-
-        Returns:
-            Number of deleted records
-        """
-        try:
-            stmt = delete(ExecutionTrace).where(ExecutionTrace.created_at < cutoff)
-            result = await self.session.execute(stmt)
-            await self.session.flush()
-            return typing.cast("CursorResult[Any]", result).rowcount
-        except SQLAlchemyError as e:
-            await self.session.rollback()
-            logger.error(
-                f"Database error deleting traces older than {cutoff}: {str(e)}"
             )
             raise
 

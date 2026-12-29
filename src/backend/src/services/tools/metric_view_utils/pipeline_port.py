@@ -1,7 +1,8 @@
 """The part of ``MetricViewPipeline`` that the pipeline's helper modules read and write.
 
 The helpers (multi-fact views and their builder, the cross-table source planner, the results
-assembly, the source-column pass, the YAML and SQL emission) take the pipeline as an argument and work on its state. They
+assembly, the source-column pass, the table-collection and selector-measure steps, the YAML and
+SQL emission) take the pipeline as an argument and work on its state. They
 used to import ``MetricViewPipeline`` for the annotation, while ``pipeline`` imports them: each
 annotation closed a loop. This protocol is the contract they use; ``MetricViewPipeline``
 satisfies it structurally. This module imports no pipeline code.
@@ -14,6 +15,7 @@ from typing import Protocol
 from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .metadata_generator import MetadataGenerator
 from .replacing_filters import ReplacingFilter
+from .slicer_report import SlicerReport
 from .source_layer_binding import SourceLayerBinding
 from .table_unflatten import UnflattenPolicy
 
@@ -24,6 +26,8 @@ class PipelinePort(Protocol):
     mapping: list[dict]
     mquery_tables: dict[str, TableInfo]
     config: dict
+    llm_config: dict
+    scan_data: dict
     source_columns: dict[str, list[str]]
     all_specs: dict[str, MetricViewSpec]
     stats: dict[str, dict]
@@ -40,6 +44,8 @@ class PipelinePort(Protocol):
     metadata_gen: MetadataGenerator
     unflatten_policy: UnflattenPolicy
     _limitations: dict[str, object]
+    _allocation_report: dict | None
+    _slicer: SlicerReport
     _enrichment_joins: dict
     _model_relationships: list[dict]
     _inactive_rels: list[dict]
@@ -58,6 +64,8 @@ class PipelinePort(Protocol):
     ) -> MetricViewSpec: ...
 
     def _exposed_columns(self) -> dict[str, list[str]]: ...
+
+    def _view_tables(self) -> set[str]: ...
 
     def _untranslated_calc_columns(self) -> dict[str, frozenset[str]]: ...
 

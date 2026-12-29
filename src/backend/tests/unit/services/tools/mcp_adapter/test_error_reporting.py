@@ -4,22 +4,31 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from src.services.tools.mcp_adapter import (
-    MCPAdapter,
-    _extract_error_summary,
-    _is_http_auth_error,
-    _log_exception_group,
+from src.services.tools.mcp_adapter import MCPAdapter
+from src.services.tools.mcp_adapter_utils.errors import (
+    error_summary,
+    extract_mcp_error,
+    is_http_auth_error,
+    log_exception_group,
 )
+
+#: Where log_exception_group looks its logger up.
+_ERRORS_LOGGER = "src.services.tools.mcp_adapter_utils.errors.logger"
+
+
+def _logged(method):
+    """Each message a mock logger method was called with, %-args applied."""
+    return [c.args[0] % c.args[1:] for c in method.call_args_list]
 
 
 class TestExtractErrorSummary:
-    """Test suite for the _extract_error_summary standalone function."""
+    """Test suite for the error_summary standalone function."""
 
     def test_regular_exception_returns_str(self):
         """Regular exception returns str(exc)."""
 
         exc = Exception("something went wrong")
-        result = _extract_error_summary(exc)
+        result = error_summary(exc)
         assert result == "something went wrong"
 
     def test_exception_with_response_status_code(self):
@@ -31,7 +40,7 @@ class TestExtractErrorSummary:
         mock_response.text = "Access denied"
         exc.response = mock_response
 
-        result = _extract_error_summary(exc)
+        result = error_summary(exc)
         assert "HTTP 403" in result
         assert "Forbidden" in result
         assert "Access denied" in result
@@ -42,7 +51,7 @@ class TestExtractErrorSummary:
         exc = Exception("Unauthorized")
         exc.status = 401
 
-        result = _extract_error_summary(exc)
+        result = error_summary(exc)
         assert result == "HTTP 401 - Unauthorized"
 
     def test_exception_group_recurses_and_joins(self):
@@ -53,7 +62,7 @@ class TestExtractErrorSummary:
         group = Exception("group")
         group.exceptions = [sub1, sub2]
 
-        result = _extract_error_summary(group)
+        result = error_summary(group)
         assert result == "error one; error two"
 
     def test_response_with_empty_body(self):
@@ -65,14 +74,14 @@ class TestExtractErrorSummary:
         mock_response.text = ""
         exc.response = mock_response
 
-        result = _extract_error_summary(exc)
+        result = error_summary(exc)
         assert "HTTP 500" in result
         assert "Server Error" in result
         assert "body:" not in result
 
 
 class TestIsHttpAuthError:
-    """Test suite for the _is_http_auth_error standalone function."""
+    """Test suite for the is_http_auth_error standalone function."""
 
     def test_response_status_code_403(self):
         """Returns True for exc with .response.status_code == 403."""
@@ -82,7 +91,7 @@ class TestIsHttpAuthError:
         mock_response.status_code = 403
         exc.response = mock_response
 
-        assert _is_http_auth_error(exc) is True
+        assert is_http_auth_error(exc) is True
 
     def test_response_status_code_401(self):
         """Returns True for exc with .response.status_code == 401."""
@@ -92,7 +101,7 @@ class TestIsHttpAuthError:
         mock_response.status_code = 401
         exc.response = mock_response
 
-        assert _is_http_auth_error(exc) is True
+        assert is_http_auth_error(exc) is True
 
     def test_response_status_code_500_returns_false(self):
         """Returns False for .response.status_code == 500."""
@@ -102,7 +111,7 @@ class TestIsHttpAuthError:
         mock_response.status_code = 500
         exc.response = mock_response
 
-        assert _is_http_auth_error(exc) is False
+        assert is_http_auth_error(exc) is False
 
     def test_status_attribute_403(self):
         """Returns True for exc with .status == 403."""
@@ -115,25 +124,25 @@ class TestIsHttpAuthError:
         if hasattr(exc, "response"):
             delattr(exc, "response")
 
-        assert _is_http_auth_error(exc) is True
+        assert is_http_auth_error(exc) is True
 
     def test_string_contains_403(self):
         """Returns True when '403' in str(exc)."""
 
         exc = Exception("Client error 403 Forbidden")
-        assert _is_http_auth_error(exc) is True
+        assert is_http_auth_error(exc) is True
 
     def test_string_contains_401(self):
         """Returns True when '401' in str(exc)."""
 
         exc = Exception("Client error 401 Unauthorized")
-        assert _is_http_auth_error(exc) is True
+        assert is_http_auth_error(exc) is True
 
     def test_non_auth_error_returns_false(self):
         """Returns False for non-auth errors."""
 
         exc = Exception("Connection timed out")
-        assert _is_http_auth_error(exc) is False
+        assert is_http_auth_error(exc) is False
 
     def test_exception_group_with_auth_sub_exception(self):
         """Recurses into ExceptionGroup with one auth sub-exception."""
@@ -148,7 +157,7 @@ class TestIsHttpAuthError:
         group = Exception("group")
         group.exceptions = [sub_other, sub_auth]
 
-        assert _is_http_auth_error(group) is True
+        assert is_http_auth_error(group) is True
 
     def test_exception_group_with_no_auth_sub_exceptions(self):
         """Returns False for ExceptionGroup with no auth sub-exceptions."""
@@ -159,22 +168,22 @@ class TestIsHttpAuthError:
         group = Exception("group")
         group.exceptions = [sub1, sub2]
 
-        assert _is_http_auth_error(group) is False
+        assert is_http_auth_error(group) is False
 
 
 class TestLogExceptionGroup:
-    """Test suite for the _log_exception_group standalone function."""
+    """Test suite for the log_exception_group standalone function."""
 
     def test_logs_error_for_regular_exception(self):
         """Logs error for regular exception."""
 
         exc = Exception("something broke")
 
-        with patch("src.services.tools.mcp_adapter.logger") as mock_logger:
-            _log_exception_group(exc, "test context")
+        with patch(_ERRORS_LOGGER) as mock_logger:
+            log_exception_group(exc, "test context")
 
             # Should log the main error message
-            mock_logger.error.assert_any_call("test context: something broke")
+            assert "test context: something broke" in _logged(mock_logger.error)
 
     def test_logs_sub_exceptions_for_exception_group(self):
         """Logs sub-exceptions for ExceptionGroup."""
@@ -184,11 +193,11 @@ class TestLogExceptionGroup:
         group = Exception("group error")
         group.exceptions = [sub1, sub2]
 
-        with patch("src.services.tools.mcp_adapter.logger") as mock_logger:
-            _log_exception_group(group, "ctx")
+        with patch(_ERRORS_LOGGER) as mock_logger:
+            log_exception_group(group, "ctx")
 
             # Check that sub-exceptions are logged
-            error_calls = [str(call) for call in mock_logger.error.call_args_list]
+            error_calls = _logged(mock_logger.error)
             # Should contain sub-exception log lines
             assert any("sub-exception [0]" in call for call in error_calls)
             assert any("sub-exception [1]" in call for call in error_calls)
@@ -205,16 +214,16 @@ class TestLogExceptionGroup:
         group = Exception("group")
         group.exceptions = [sub]
 
-        with patch("src.services.tools.mcp_adapter.logger") as mock_logger:
-            _log_exception_group(group, "ctx")
+        with patch(_ERRORS_LOGGER) as mock_logger:
+            log_exception_group(group, "ctx")
 
-            error_calls = [str(call) for call in mock_logger.error.call_args_list]
+            error_calls = _logged(mock_logger.error)
             assert any("response body" in call for call in error_calls)
             assert any("Detailed error body" in call for call in error_calls)
 
 
 class TestExtractErrorSummaryEdgeCases:
-    """Additional edge cases for _extract_error_summary."""
+    """Additional edge cases for error_summary."""
 
     def test_response_text_raises_exception(self):
         """Should handle exception when accessing response.text."""
@@ -226,12 +235,12 @@ class TestExtractErrorSummaryEdgeCases:
             lambda self: (_ for _ in ()).throw(RuntimeError("decode error"))
         )
         exc.response = resp
-        result = _extract_error_summary(exc)
+        result = error_summary(exc)
         assert "HTTP 500" in result
 
 
 class TestLogExceptionGroupEdgeCases:
-    """Additional edge cases for _log_exception_group."""
+    """Additional edge cases for log_exception_group."""
 
     def test_sub_exception_response_text_raises(self):
         """Should handle exception when accessing sub_exc.response.text."""
@@ -243,7 +252,7 @@ class TestLogExceptionGroupEdgeCases:
         sub_exc.response = resp
         group = type("EG", (Exception,), {"exceptions": [sub_exc]})("group")
         # Should not raise
-        _log_exception_group(group, "test context")
+        log_exception_group(group, "test context")
 
     def test_sub_exception_with_traceback(self):
         """Should log sub-exception traceback when __traceback__ is set."""
@@ -252,7 +261,7 @@ class TestLogExceptionGroupEdgeCases:
         except ValueError as e:
             sub_exc = e  # has __traceback__ set
         group = type("EG", (Exception,), {"exceptions": [sub_exc]})("group")
-        _log_exception_group(group, "test context")  # Should not raise
+        log_exception_group(group, "test context")  # Should not raise
 
 
 class TestMcpErrorShortCircuit:
@@ -337,10 +346,8 @@ class TestMcpErrorShortCircuit:
         from mcp.shared.exceptions import McpError
         from mcp.types import ErrorData
 
-        from src.services.tools.mcp_adapter import _extract_mcp_error
-
         inner = McpError(ErrorData(code=-32001, message="boom"))
         wrapped = ExceptionGroup("a", [ValueError("x"), ExceptionGroup("b", [inner])])
-        assert _extract_mcp_error(wrapped) is inner
-        assert _extract_mcp_error(ValueError("not mcp")) is None
-        assert _extract_mcp_error(ExceptionGroup("c", [ValueError("y")])) is None
+        assert extract_mcp_error(wrapped) is inner
+        assert extract_mcp_error(ValueError("not mcp")) is None
+        assert extract_mcp_error(ExceptionGroup("c", [ValueError("y")])) is None

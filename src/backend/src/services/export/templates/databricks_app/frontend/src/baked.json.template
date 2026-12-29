@@ -1,0 +1,5 @@
+{
+  "displayName": {{DISPLAY_NAME_JSON}},
+  "starterPrompts": {{STARTER_PROMPTS_JSON}},
+  "workspaceThemes": {{WORKSPACE_THEMES_JSON}}
+}

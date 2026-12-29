@@ -1,14 +1,14 @@
-"""Databricks integration helpers for the agent server.
+"""Request and Databricks integration helpers for the agent server.
 
-These are framework-agnostic: ``get_user_workspace_client`` builds a
-WorkspaceClient from the forwarded user token (OBO) so tools/MCP run as the
-requesting user, and ``build_mcp_url`` turns a relative Databricks-managed MCP
-path into a fully-qualified URL.
+These are framework-agnostic: they read the session, user and latest message
+off a ResponsesAgent request, shape the assistant's reply item, and
+``get_user_workspace_client`` builds a WorkspaceClient from the forwarded user
+token (OBO) so tools/MCP run as the requesting user.
 """
 
 import contextlib
-import logging
-from typing import Optional
+import uuid
+from typing import Dict, List, Optional
 
 from databricks.sdk import WorkspaceClient
 from mlflow.genai.agent_server import get_request_headers
@@ -49,22 +49,36 @@ def get_user_id(request: ResponsesAgentRequest) -> Optional[str]:
     return None
 
 
-def get_databricks_host(
-    workspace_client: Optional[WorkspaceClient] = None,
-) -> Optional[str]:
-    workspace_client = workspace_client or WorkspaceClient()
-    try:
-        return workspace_client.config.host
-    except Exception as e:
-        logging.exception(f"Error getting databricks host from env: {e}")
-        return None
+def latest_user_message(request: ResponsesAgentRequest) -> str:
+    """Extract the text of the latest user message."""
+    for item in reversed(request.input):
+        data = item if isinstance(item, dict) else item.model_dump()
+        if data.get("role") == "user":
+            content = data.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return " ".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict)
+                    and part.get("type") in ("input_text", "text", "output_text")
+                )
+    return ""
 
 
-def build_mcp_url(path: str, workspace_client: Optional[WorkspaceClient] = None) -> str:
-    if not path.startswith("/"):
-        return path
-    hostname = get_databricks_host(workspace_client)
-    return f"{hostname}{path}"
+def message_item(text: str) -> Dict[str, object]:
+    """One completed assistant message item carrying ``text``."""
+    content: List[Dict[str, object]] = [
+        {"type": "output_text", "text": text, "annotations": []}
+    ]
+    return {
+        "id": str(uuid.uuid4()),
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": content,
+    }
 
 
 def get_user_workspace_client() -> WorkspaceClient:

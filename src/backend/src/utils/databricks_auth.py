@@ -1,202 +1,29 @@
-"""
-Databricks Authentication Utilities
+"""Databricks authentication: one chain, OBO → SPN → PAT, for every caller.
 
-This module provides a unified authentication layer for Databricks API interactions,
-supporting multiple authentication methods with intelligent fallback mechanisms.
+``get_auth_context()`` is the entry point; ``get_workspace_client()`` wraps it.
 
-## Supported Authentication Methods
+1. **OBO** — the request's user token (``X-Forwarded-Access-Token``, see
+   ``extract_user_token_from_request``), validated once per token by a SCIM
+   ``Me`` call off the event loop and cached (``auth_caches``).
+2. **SPN** — the app's service principal (``DATABRICKS_CLIENT_ID``/``_SECRET``,
+   injected by Databricks Apps): an OAuth M2M token, minted by
+   ``service_principal_oauth`` and cached until it nears expiry. When the
+   service principal is configured but its token cannot be minted, the call
+   FAILS; it never falls back to a stored PAT.
+3. **PAT** — reached only without a service principal: the workspace's PAT from
+   the API keys table, looked up under ``group_id`` only (tenant isolation);
+   then, local dev only (never inside Databricks Apps), a PAT exported in the
+   shell or a CLI profile (``local_dev_credential``).
 
-1. **OBO (On-Behalf-Of) Authentication**
-   - Uses user access tokens from X-Forwarded-Access-Token header
-   - Enables requests to execute with the authenticated user's identity
-   - Best for user-specific operations (e.g., knowledge search, file access)
+Database reads go through the registered auth store (``auth_store``). An
+unregistered store raises ``AuthStoreNotRegistered`` past every broad handler
+here, so a process that forgot to register it fails closed. Inside Databricks
+Apps no environment variable is read as a PAT, and nothing here writes a token
+into the process environment.
 
-2. **Service Principal OAuth (Client Credentials Flow)**
-   - The app's own identity: OAuth 2.0 client credentials using client_id and client_secret
-   - Automatic token refresh with expiration tracking
-   - Requires DATABRICKS_CLIENT_ID and DATABRICKS_CLIENT_SECRET environment variables
-   - In Databricks Apps the platform injects these, so this is the app identity
-
-3. **PAT (Personal Access Token) Authentication**
-   - Traditional token-based authentication
-   - Tokens stored encrypted in database via API Keys Service
-   - Scoped to workspace (group_id) for multi-tenant isolation
-   - Used only when no service principal is configured (local dev, non-Apps installs)
-   - A PAT is one person's privileges, so it never stands in for the app identity
-
-## Unified Authentication Priority Chain
-
-**ALL services use the same priority chain: OBO → SPN → PAT.**
-
-1. **OBO** (user_token parameter from request headers)
-   - If user_token is provided, tries OBO first
-   - If user_token is None, skips OBO
-
-2. **SPN** (Service Principal OAuth)
-   - Used with no user token when DATABRICKS_CLIENT_ID/SECRET are configured
-   - If the service principal token cannot be obtained, the call fails: the chain
-     does not fall back to a stored PAT
-
-3. **PAT** (from API Keys Service with group_id)
-   - Reached only when no service principal is configured
-   - Loaded from database using API Keys Service
-   - Scoped to workspace (group_id) for multi-tenant isolation
-   - Looks for keys: DATABRICKS_TOKEN or DATABRICKS_API_KEY
-   - Then, local dev only (never inside Databricks Apps), a PAT exported in the
-     shell or a CLI profile (see ``local_dev_credential``)
-
-**SECURITY NOTE**: PAT tokens are ONLY retrieved from database with group_id filtering for multi-tenant isolation.
-Inside Databricks Apps no environment variable is read as a PAT.
-
-## Key Classes
-
-### DatabricksAuth
-Main authentication class that manages credentials and provides authentication headers.
-
-Key features:
-- Lazy configuration loading from database and environment
-- Token validation and automatic refresh
-- Environment variable management for SDK compatibility
-- Support for multiple authentication methods with fallback
-
-### Key Functions (Unified API)
-
-**PRIMARY FUNCTIONS (Use These)**:
-- `get_auth_context()`: **UNIFIED** authentication - returns AuthContext with token, headers, environment
-- `get_workspace_client()`: Get configured WorkspaceClient (wrapper around get_auth_context())
-
-**LEGACY FUNCTIONS (Being Deprecated)**:
-- `get_databricks_auth_headers()`: Get auth headers for API calls (use get_auth_context().get_headers() instead)
-- `get_mcp_auth_headers()`: Get auth headers for MCP server calls (use get_auth_context().get_mcp_headers() instead)
-
-**UTILITY FUNCTIONS**:
-- `validate_databricks_connection()`: Validate current authentication setup
-- `extract_user_token_from_request()`: Extract OBO token from request headers
-- `get_current_databricks_user()`: Get current user identity
-
-## Usage Examples
-
-### RECOMMENDED: Unified API (get_auth_context)
-
-#### Basic REST API Calls
-```python
-from src.utils.databricks_auth import get_auth_context
-
-# Get authentication context (OBO → SPN → PAT priority)
-auth = await get_auth_context(user_token=user_token)
-if not auth:
-    raise AuthenticationError("No authentication available")
-
-# Use headers for REST API calls
-headers = auth.get_headers()
-response = requests.get(f"{auth.workspace_url}/api/2.0/clusters/list", headers=headers)
-
-# Access token directly if needed
-token = auth.token
-```
-
-#### WorkspaceClient Usage
-```python
-from src.utils.databricks_auth import get_workspace_client
-
-# With OBO (user-specific operations)
-client = await get_workspace_client(user_token=user_token)
-
-# Service-level (no OBO, uses SPN, then PAT)
-# Example: MLflow, background jobs, system operations
-client = await get_workspace_client(user_token=None)
-```
-
-#### liteLLM Integration (Thread-Safe, No Race Conditions)
-```python
-from src.utils.databricks_auth import get_auth_context
-import litellm
-
-# Get auth context
-auth = await get_auth_context(user_token=user_token)
-params = auth.get_litellm_params()
-
-# Pass parameters directly (thread-safe)
-response = litellm.completion(
-    model="databricks/model-name",
-    messages=[...],
-    api_key=params["api_key"],
-    api_base=params["api_base"]
-)
-```
-
-#### MCP Server Integration
-```python
-from src.utils.databricks_auth import get_auth_context
-
-# Get auth context
-auth = await get_auth_context(user_token=user_token)
-
-# Get headers with SSE support for MCP servers
-headers = auth.get_mcp_headers(include_sse=True)
-
-# Use headers for MCP server calls
-response = requests.post(mcp_url, headers=headers, json=payload)
-```
-
-### DEPRECATED: Legacy Functions (Migration Guide)
-
-#### OLD: get_databricks_auth_headers() → NEW: get_auth_context()
-```python
-# OLD (still works but deprecated)
-headers, error = await get_databricks_auth_headers(user_token=user_token)
-
-# NEW (recommended)
-auth = await get_auth_context(user_token=user_token)
-headers = auth.get_headers()
-```
-
-`setup_environment_variables()` has been DELETED: it wrote a token into the
-process environment, which every workspace shares. Use get_auth_context() and
-pass `auth.get_litellm_params()` / `auth.get_headers()` explicitly.
-
-## Token Management
-
-### Service Principal Token Caching
-- Tokens are cached with expiration tracking
-- Automatic refresh 5 minutes before expiration (configurable buffer)
-- Manual refresh available via `_refresh_service_token()`
-
-### Environment Variable Cleanup
-- Temporary cleanup during WorkspaceClient creation to avoid SDK conflicts
-- Automatic restoration after client creation
-- Critical for preventing "more than one authorization method" errors
-
-## Configuration Sources
-
-1. **Database** (via DatabricksService and ApiKeysService)
-   - Workspace URL from databricks_config table
-   - Encrypted PAT tokens from api_keys table (REQUIRED: scoped to group_id)
-
-2. **Environment Variables** (Service Principal ONLY)
-   - DATABRICKS_HOST: Workspace URL
-   - DATABRICKS_CLIENT_ID / DATABRICKS_CLIENT_SECRET: OAuth credentials for Service Principal
-   - **SECURITY**: DATABRICKS_TOKEN and DATABRICKS_API_KEY environment variables are NOT used
-
-3. **Databricks SDK Auto-detection** (Workspace URL only)
-   - ~/.databrickscfg profiles
-   - Azure CLI authentication
-   - Environment-based discovery
-
-## Error Handling
-
-All authentication methods return tuples of (result, error_message):
-- Success: (result, None)
-- Failure: (None, error_message)
-
-This pattern allows graceful fallback and clear error reporting.
-
-## Dependencies
-
-- databricks.sdk: Official Databricks SDK for Python
-- requests: HTTP client for manual OAuth flows
-- Database services: DatabricksService, ApiKeysService
-- Encryption: EncryptionUtils for secure token storage
+``get_databricks_auth_headers()`` and ``get_mcp_auth_headers()`` are legacy
+wrappers; new code uses ``get_auth_context().get_headers()`` /
+``.get_mcp_headers()``. See "Authentication Hierarchy" in ``src/backend/CLAUDE.md``.
 """
 
 import asyncio
@@ -230,8 +57,10 @@ from src.utils.auth_context import AuthContext, Renewer
 from src.utils.auth_resolution import _RESOLVING_AUTH as _RESOLVING_AUTH
 from src.utils.auth_store import AuthStoreNotRegistered, auth_store
 from src.utils.credential_renewal import service_principal_renewer
+from src.utils.databricks_app import service_principal_env
 from src.utils.databricks_mcp_cli import get_mcp_access_token
 from src.utils.run_credential import current_primed_credential, record_primed_credential
+from src.utils.service_principal_oauth import client_credentials_token, sdk_bearer_token
 
 logger = logging.getLogger(__name__)
 _OptStr = Optional[str]
@@ -327,9 +156,7 @@ class DatabricksAuth:
         """Check for OAuth credentials in environment variables (for service principal auth)."""
         try:
             # Check for OAuth environment variables
-            client_id = os.environ.get("DATABRICKS_CLIENT_ID")
-            client_secret = os.environ.get("DATABRICKS_CLIENT_SECRET")
-            databricks_host = os.environ.get("DATABRICKS_HOST")
+            client_id, client_secret, databricks_host = service_principal_env()
 
             # If we have OAuth credentials, store them for SPN auth
             if client_id and client_secret:
@@ -498,41 +325,19 @@ class DatabricksAuth:
                 )
                 return None
 
-            # Use Databricks SDK for OAuth token
-            # SDK's Config.authenticate() returns a callable that produces a headers dict
-            # e.g. {"Authorization": "Bearer <token>"}
+            # The SDK's OAuth M2M provider first; the manual flow when it fails
+            # or hands back no Bearer header.
             try:
-                # auth_type="oauth-m2m" pins the SP credentials explicitly, so
-                # the PAT that may also be in the env is ignored without
-                # stripping it (a strip here raced every other thread — #8).
-                w = WorkspaceClient(
-                    host=self._workspace_host,
-                    client_id=self._client_id,
-                    client_secret=self._client_secret,
-                    auth_type="oauth-m2m",
+                token = sdk_bearer_token(
+                    self._workspace_host, self._client_id, self._client_secret
                 )
-                headers = w.config.authenticate()
-
-                auth_header = (
-                    headers.get("Authorization", "")
-                    if isinstance(headers, dict)
-                    else ""
-                )
-                if auth_header.startswith("Bearer "):
-                    token = auth_header[len("Bearer ") :]
-                    import time
-
+                if token is not None:
                     self._service_token = token
                     self._service_token_fetched_at = time.time()
                     logger.info(
                         "Successfully obtained service principal OAuth token via SDK"
                     )
                     return token
-                else:
-                    logger.debug(
-                        f"Unexpected auth header format from SDK: {auth_header[:20] if auth_header else '(empty)'}"
-                    )
-                    # Fall through to manual flow
 
             except Exception as sdk_error:
                 logger.debug(f"SDK OAuth failed, trying manual approach: {sdk_error}")
@@ -551,68 +356,18 @@ class DatabricksAuth:
                 logger.error("No workspace host / SPN credentials available for OAuth")
                 return None
 
-            # OAuth token endpoint
-            token_url = f"{self._workspace_host}/oidc/v1/token"
-
-            # Prepare the request
-            auth = (self._client_id, self._client_secret)
-            # Granular OIDC scopes for the service principal's OWN token; not the
-            # app's consent-screen user_api_scopes (manifest.yaml), used for OBO.
-            scopes = [
-                "sql",
-                "sql.alerts",
-                "sql.alerts-legacy",
-                "sql.dashboards",
-                "sql.data-sources",
-                "sql.dbsql-permissions",
-                "sql.queries",
-                "sql.queries-legacy",
-                "sql.query-history",
-                "sql.statement-execution",
-                "sql.warehouses",
-                "vectorsearch.vector-search-endpoints",
-                "vectorsearch.vector-search-indexes",
-                "serving.serving-endpoints",
-                "files.files",
-                "dashboards.genie",
-                "catalog.connections",
-                "catalog.catalogs:read",
-                "catalog.tables:read",
-                "catalog.schemas:read",
-            ]
-            data = {"grant_type": "client_credentials", "scope": " ".join(scopes)}
-
-            headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
-            # Make the token request
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    token_url,
-                    auth=auth,
-                    data=data,
-                    headers=headers,
-                )
-
-            if response.status_code == 200:
-                token_data = response.json()
-                access_token: Optional[str] = token_data.get("access_token")
-                if access_token:
-                    self._service_token = access_token
-                    self._service_token_fetched_at = time.time()
-                    # Get expires_in from response, default to 3600 (1 hour)
-                    self._service_token_expires_in = token_data.get("expires_in", 3600)
-                    logger.info(
-                        f"Successfully obtained OAuth token via manual flow (expires in {self._service_token_expires_in}s)"
-                    )
-                    return access_token
-                else:
-                    logger.error("No access token in OAuth response")
-                    return None
-            else:
-                logger.error(
-                    f"OAuth request failed with status {response.status_code}: {response.text}"
-                )
+            minted = await client_credentials_token(
+                self._workspace_host, self._client_id, self._client_secret
+            )
+            if minted is None:
                 return None
+            access_token, self._service_token_expires_in = minted
+            self._service_token = access_token
+            self._service_token_fetched_at = time.time()
+            logger.info(
+                f"Successfully obtained OAuth token via manual flow (expires in {self._service_token_expires_in}s)"
+            )
+            return access_token
 
         except Exception as e:
             logger.error(f"Error in manual OAuth flow: {e}")

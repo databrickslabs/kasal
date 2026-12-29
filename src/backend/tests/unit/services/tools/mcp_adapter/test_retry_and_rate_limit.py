@@ -226,20 +226,20 @@ class TestRateLimitRetryAndGate:
             return eg
 
     def test_extract_http_status_walks_exception_groups(self):
-        from src.services.tools.mcp_adapter import _extract_http_status
+        from src.services.tools.mcp_adapter_utils.errors import extract_http_status
 
-        assert _extract_http_status(self._http_error(429)) == 429
+        assert extract_http_status(self._http_error(429)) == 429
         # Nested groups resolve too.
         nested = ExceptionGroup("outer", [self._http_error(503)])
-        assert _extract_http_status(nested) == 503
-        assert _extract_http_status(Exception("no status")) is None
+        assert extract_http_status(nested) == 503
+        assert extract_http_status(Exception("no status")) is None
 
     def test_server_call_gate_is_shared_per_url(self):
-        from src.services.tools.mcp_adapter import _server_call_gate
+        from src.services.tools.mcp_adapter_utils.throttle import server_call_gate
 
-        a1 = _server_call_gate("https://one.example.com/mcp")
-        a2 = _server_call_gate("https://one.example.com/mcp")
-        b = _server_call_gate("https://two.example.com/mcp")
+        a1 = server_call_gate("https://one.example.com/mcp")
+        a2 = server_call_gate("https://one.example.com/mcp")
+        b = server_call_gate("https://two.example.com/mcp")
         assert a1 is a2
         assert a1 is not b
 
@@ -291,7 +291,7 @@ class TestRateLimitRetryAndGate:
 
     @pytest.mark.asyncio
     async def test_gate_is_released_after_failure(self):
-        from src.services.tools.mcp_adapter import _server_call_gate
+        from src.services.tools.mcp_adapter_utils.throttle import server_call_gate
 
         params = self._params()
         adapter = MCPAdapter(params)
@@ -304,7 +304,7 @@ class TestRateLimitRetryAndGate:
             await adapter.execute_tool("tool", {})
 
         # All permits are back: acquiring non-blocking succeeds 3 times.
-        gate = _server_call_gate(adapter.server_url)
+        gate = server_call_gate(adapter.server_url)
         permits = [gate.acquire(blocking=False) for _ in range(3)]
         try:
             assert permits == [True, True, True]

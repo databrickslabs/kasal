@@ -16,16 +16,13 @@ import pathlib
 
 import pytest
 
+from src.services.a2ui.portable import PACKAGE_INIT, PORTABLE_MODULES
+
 _A2UI = pathlib.Path(__file__).parents[4] / "src" / "services" / "a2ui"
 COMPOSER = _A2UI / "compose.py"
-#: ``stream.py`` is vendored alongside it (compose imports it for the skeleton),
-#: so it lives under exactly the same constraint.
-VENDORED = (
-    COMPOSER,
-    _A2UI / "json_extract.py",
-    _A2UI / "stream.py",
-    _A2UI / "incremental_surface.py",
-)
+#: Everything the exporter vendors alongside the composer (the SAME list it
+#: copies), so every one of them lives under exactly the same constraint.
+VENDORED = tuple(_A2UI / name for name in PORTABLE_MODULES)
 
 #: Everything the composer is allowed to import. Standard library only — the LLM
 #: is injected by the caller as an ``llm_call`` callable, never imported.
@@ -95,3 +92,18 @@ def test_it_imports_only_the_standard_library(path):
         f"{path.name} may only import the stdlib; found {unexpected}. "
         "If one of these is genuinely stdlib, add it to ALLOWED_ROOTS."
     )
+
+
+def test_the_composer_is_in_the_vendored_list():
+    assert COMPOSER in VENDORED
+
+
+def test_the_exported_package_init_imports_nothing():
+    """The exported ``__init__.py`` is generated, not copied: the live package's
+    re-exports the runner from ``src``, and an import there runs before
+    ``compose`` does, so it broke every exported app at startup."""
+    tree = ast.parse(PACKAGE_INIT)
+
+    imports = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+
+    assert not imports

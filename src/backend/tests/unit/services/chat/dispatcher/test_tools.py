@@ -56,7 +56,7 @@ class TestDetectIntentWithTools:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -83,7 +83,7 @@ class TestDetectIntentWithTools:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -106,7 +106,7 @@ class TestDetectIntentWithTools:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -129,7 +129,7 @@ class TestDetectIntentWithTools:
         results = []
         for tools in [tools_a, tools_b, None]:
             with patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 return_value=llm_content,
             ):
@@ -150,7 +150,7 @@ class TestDetectIntentWithTools:
 
         # Exception fallback
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             side_effect=RuntimeError("API down"),
         ):
@@ -165,7 +165,7 @@ class TestDetectIntentWithTools:
         svc.template_service.get_template_content = AsyncMock(return_value="prompt")
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value="",
         ):
@@ -190,7 +190,7 @@ class TestDetectIntentWithTools:
             return '{"intent": "generate_task", "confidence": 0.9}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             side_effect=capture_completion,
         ):
             await svc.detect_intent("find data", "m", available_tools=available_tools)

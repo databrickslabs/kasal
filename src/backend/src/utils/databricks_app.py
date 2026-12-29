@@ -126,6 +126,35 @@ def is_local_dev() -> bool:
     )
 
 
+def local_dev_auth_requested() -> bool:
+    """Whether the launcher asked for the development identity (``LOCAL_DEV_AUTH``).
+
+    ``run.sh`` sets it for a local run. It is only a request: production refuses
+    it (``core/local_dev_auth.py``).
+    """
+    explicit = os.getenv("LOCAL_DEV_AUTH", "").strip().lower()
+    return explicit in ("1", "true", "yes", "on")
+
+
+def lakebase_resource_required() -> bool:
+    """Whether ``app.yaml`` makes the Lakebase resource mandatory
+    (``KASAL_REQUIRE_LAKEBASE_RESOURCE="true"``), so startup fails without it."""
+    return os.getenv("KASAL_REQUIRE_LAKEBASE_RESOURCE") == "true"
+
+
+def service_principal_env() -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """The app service principal's ``(client_id, client_secret, host)``.
+
+    The Apps platform injects ``DATABRICKS_CLIENT_ID``/``_SECRET``/``_HOST``;
+    any of them may be absent (local dev), so each is returned as read.
+    """
+    return (
+        os.getenv("DATABRICKS_CLIENT_ID"),
+        os.getenv("DATABRICKS_CLIENT_SECRET"),
+        os.getenv("DATABRICKS_HOST"),
+    )
+
+
 def lakebase_resource_name() -> str:
     """The Lakebase endpoint the app's resource binding names, or ``""``.
 

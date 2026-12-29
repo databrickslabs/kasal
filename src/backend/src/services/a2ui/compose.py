@@ -15,17 +15,32 @@ self-contained export):
     ``_make_llm``. This module never knows which.
   * ``compose_a2ui`` NEVER raises — it always returns a valid surface, falling
     back to a markdown surface for plain prose or on any error.
+
+The composer's stdlib-only siblings are vendored with it and re-exported here:
+``request_intent`` (what the request asks for), ``surface_checks`` (validating
+and repairing a model-written surface) and ``json_extract`` (pulling the JSON
+object out of a model reply).
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
-from .json_extract import extract_json, json_error_of
+from .json_extract import extract_json as extract_json
+from .json_extract import json_error_of as json_error_of
+from .request_intent import DELIVERABLE_KEYWORDS as DELIVERABLE_KEYWORDS
+from .request_intent import RICH_INTENT as RICH_INTENT
+from .request_intent import deck_intent as deck_intent
+from .request_intent import html_owned_intent as html_owned_intent
+from .request_intent import infer_deliverable as infer_deliverable
+from .request_intent import wants_rich_surface as wants_rich_surface
+from .surface_checks import drop_unsafe_theme as drop_unsafe_theme
+from .surface_checks import normalize_tables as normalize_tables
+from .surface_checks import quiz_needs_work as quiz_needs_work
+from .surface_checks import validate_surface as validate_surface
 
 logger = logging.getLogger(__name__)
 
@@ -125,70 +140,6 @@ def subset_catalog(catalog: Dict[str, Any], names: Iterable[str]) -> Dict[str, A
 # so the live app and every exported app resolve config IDENTICALLY (one source of
 # truth). The live adapter passes a dict view of its pydantic config; the exporter
 # resolves at export time and bakes the result into the export.
-
-# Keyword → deliverable key, ordered by specificity (first match wins). Mirrors
-# the UIConfigurator's deliverable types (frontend ``uiConfigShared.ts``).
-DELIVERABLE_KEYWORDS = [
-    ("flashcard", "flashcards"),
-    ("flash card", "flashcards"),
-    ("anki", "flashcards"),
-    ("quizzes", "quiz"),
-    ("quiz", "quiz"),
-    # Mindmap keywords MUST precede the bare "map" keyword below, else "mind map"
-    # / "concept map" greedily match "map" and mis-route to the geographic map.
-    ("mindmap", "mindmap"),
-    ("mind map", "mindmap"),
-    ("concept map", "mindmap"),
-    ("geographic", "map"),
-    ("geospatial", "map"),
-    ("on a map", "map"),
-    ("map", "map"),
-    ("album", "album"),
-    ("gallery", "album"),
-    ("forecast", "forecast"),
-    ("forecasting", "forecast"),
-    ("projection", "forecast"),
-    ("prediction", "forecast"),
-    ("sequence diagram", "sequence"),
-    ("interaction diagram", "sequence"),
-    # "network graph"/"node graph" must precede the bare "graph" so a plain chart
-    # request ("bar graph") doesn't route to the node-link Graph.
-    ("network graph", "graph"),
-    ("node graph", "graph"),
-    ("network diagram", "graph"),
-    ("dependency graph", "graph"),
-    ("relationship graph", "graph"),
-    # Board keywords precede "dashboard": a "sprint board" is a Kanban, not a KPI
-    # dashboard, and the bare word would otherwise never be reached.
-    ("kanban", "kanban"),
-    ("sprint board", "kanban"),
-    ("task board", "kanban"),
-    ("project board", "kanban"),
-    ("backlog", "kanban"),
-    ("dashboard", "dashboard"),
-    ("kpi", "dashboard"),
-    ("metric", "dashboard"),
-    ("genie", "genie"),
-    ("report", "report"),
-    ("briefing", "report"),
-]
-
-
-def infer_deliverable(query: str) -> Optional[str]:
-    """Best-effort deliverable key from the user's request (first keyword wins).
-
-    Keywords match on WORD BOUNDARIES with a plural 's' tolerated — never as
-    raw substrings: "comapare" (a typo), "roadmap" and "heatmap" all contain
-    the bare keyword "map", and each opened a geographic-map instant shell for
-    a request that never asked for one (the issue-11 class of false frame).
-    """
-    if not query:
-        return None
-    lowered = query.lower()
-    for keyword, deliverable in DELIVERABLE_KEYWORDS:
-        if re.search(r"\b" + re.escape(keyword) + r"s?\b", lowered):
-            return deliverable
-    return None
 
 
 def resolve_directives(cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -319,143 +270,6 @@ def resolve_catalog(
     if ctype == "minimal":
         return subset_catalog(default_catalog, MINIMAL_COMPONENTS)
     return default_catalog  # "basic" and anything unknown → full bundled catalog
-
-
-def validate_surface(payload: Any, catalog: Dict[str, Any]) -> bool:
-    """A surface is valid if every component is in the catalog and root resolves."""
-    if not isinstance(payload, dict):
-        return False
-    comps = payload.get("components")
-    if not isinstance(comps, list) or not comps:
-        return False
-    allowed = set((catalog.get("components") or {}).keys())
-    ids = set()
-    for c in comps:
-        if (
-            not isinstance(c, dict)
-            or "id" not in c
-            or c.get("component") not in allowed
-        ):
-            return False
-        ids.add(c["id"])
-    return payload.get("root") in ids
-
-
-#: The only colour a surface ``theme`` may carry. The renderer paints theme values
-#: into CSS as they are (``background: theme.panel``), so anything else, such as
-#: ``url(...)``, could make the browser fetch it.
-_HEX_COLOUR = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
-
-
-def drop_unsafe_theme(payload: dict) -> dict:
-    """Keep only the hex colours of a model-sent ``theme``; drop every other
-    entry, and the theme itself when nothing is left."""
-    if "theme" not in payload:
-        return payload
-    theme = payload["theme"] if isinstance(payload["theme"], dict) else {}
-    kept = {
-        key: value.strip()
-        for key, value in theme.items()
-        if isinstance(value, str) and _HEX_COLOUR.fullmatch(value.strip())
-    }
-    if kept:
-        payload["theme"] = kept
-    else:
-        del payload["theme"]
-    return payload
-
-
-def _deref(value: Any, data_model: Dict[str, Any]) -> Any:
-    """Resolve a literal-or-{path} binding against dataModel (shallow JSON pointer)."""
-    if isinstance(value, dict) and isinstance(value.get("path"), str):
-        cur: Any = data_model or {}
-        for part in value["path"].split("/"):
-            if part == "":
-                continue
-            if isinstance(cur, dict):
-                cur = cur.get(part)
-            else:
-                return None
-        return cur
-    return value
-
-
-def normalize_tables(payload: dict) -> dict:
-    """Coerce every ``Table`` to the catalog shape: ``rows`` as a list of arrays.
-
-    Models borrow Chart's shape for tables — ``data: {"path": "/x"}`` bound to a
-    list of row OBJECTS — but the catalog's Table takes ``rows`` (row arrays
-    aligned to ``columns``) and has no ``data`` prop, so the renderer drew an
-    empty table. Rewrite in place: resolve ``rows`` (else ``data``), turn object
-    rows into arrays by ``columns`` (deriving columns from the first row's keys
-    when absent), and drop ``data``. Well-formed tables are left untouched.
-    """
-    data_model = payload.get("dataModel") or {}
-    for comp in payload.get("components") or []:
-        if not isinstance(comp, dict) or comp.get("component") != "Table":
-            continue
-        source = comp["rows"] if "rows" in comp else comp.get("data")
-        rows = _deref(source, data_model)
-        if not isinstance(rows, list):
-            continue
-        has_objects = any(isinstance(r, dict) for r in rows)
-        if "rows" in comp and "data" not in comp and not has_objects:
-            continue  # already catalog-shaped (literal or bound row arrays)
-        columns = _deref(comp.get("columns"), data_model)
-        if has_objects and not isinstance(columns, list):
-            first = next(r for r in rows if isinstance(r, dict))
-            columns = list(first.keys())
-            comp["columns"] = columns
-        comp["rows"] = [
-            [r.get(str(c)) for c in columns] if isinstance(r, dict) else r for r in rows
-        ]
-        comp.pop("data", None)
-    return payload
-
-
-def _quiz_item_ok(q: object) -> bool:
-    """One quiz question is usable: a stem, 3+ distinct options, a valid answer index."""
-    if not isinstance(q, dict) or not str(q.get("question") or "").strip():
-        return False
-    opts = q.get("options")
-    if not isinstance(opts, list):
-        return False
-    texts = [str(o).strip() for o in opts if str(o).strip()]
-    # need >= 3 non-empty, DISTINCT options (4 is the asked-for norm)
-    if len(texts) < 3 or len(set(texts)) != len(texts):
-        return False
-    ans: Any = q.get("answer")
-    if isinstance(ans, bool):
-        return False
-    try:
-        ans_i = int(ans)
-    except (TypeError, ValueError):
-        return False
-    return 0 <= ans_i < len(opts)
-
-
-def quiz_needs_work(payload: Any) -> bool:
-    """True when a quiz surface is low quality — the model returned a *description*
-    of a quiz, too few real questions, or malformed items (bad option lists / answer
-    indices). Drives a retry, then a markdown fallback, instead of shipping a broken
-    quiz. Option ORDER is not checked: the renderer shuffles display order, so a model
-    that parks every answer at one index is already handled there.
-    """
-    if not isinstance(payload, dict):
-        return False
-    if str(payload.get("surfaceKind") or "").lower() != "quiz":
-        return False
-    comps = [c for c in (payload.get("components") or []) if isinstance(c, dict)]
-    quiz = next((c for c in comps if c.get("component") == "Quiz"), None)
-    if quiz is None:
-        return False
-    questions = _deref(quiz.get("questions"), payload.get("dataModel") or {})
-    if not isinstance(questions, list) or not questions:
-        return True
-    valid = [q for q in questions if _quiz_item_ok(q)]
-    if len(valid) < 3:
-        return True
-    return (len(questions) - len(valid)) * 2 >= len(questions)
 
 
 def a2ui_system_prompt(
@@ -646,152 +460,6 @@ def a2ui_system_prompt(
         + "\nExample of a valid QUIZ surface (real questions, plausible distractors, "
         "answer index varied, teaching explanations):\n" + quiz_example
     )
-
-
-# Words in the user's request (or the crew hint) that signal a rich, non-prose
-# surface is wanted — used to decide whether to spend a composer LLM call.
-RICH_INTENT = (
-    "dashboard",
-    "kpi",
-    "metric",
-    "metrics",
-    "chart",
-    "charts",
-    "graph",
-    "plot",
-    "visualize",
-    "visualise",
-    "visualization",
-    "visualisation",
-    "analytics",
-    "mindmap",
-    "mind map",
-    "concept map",
-    "quiz",
-    "quizzes",
-    "trivia",
-    "exam",
-    "test my",
-    "test your",
-    "flashcard",
-    "flash card",
-    "anki",
-    "map",
-    "geographic",
-    "geospatial",
-    "forecast",
-    "forecasting",
-    "projection",
-    "predict",
-    "prediction",
-    "graph",
-    "network",
-    "sequence diagram",
-    "diagram",
-    "flowchart",
-    "flow chart",
-    "timeline",
-    "roadmap",
-    "funnel",
-    "org chart",
-    "pyramid",
-    "album",
-    "gallery",
-)
-
-
-# Intents that the HTML path owns end-to-end (rendered as self-contained
-# ```html in chat, with fullscreen + export), so A2UI must NOT compose for them.
-# Deck intent: word-boundary anchored, never bare substrings. A prompt that
-# merely MENTIONS one of these words ("how do slide-out panels work?") must not
-# hijack the turn away from A2UI — html_owned_intent disables ALL of A2UI for
-# the turn, so a false positive silently costs the palette deck, charts and
-# tables. Branches (each verified against a false-positive battery in
-# test_wants_rich_surface):
-#   - "presentation", except the architecture sense ("presentation layer") and
-#     the formatting sense ("the presentation of this data"); "the presentation"
-#     alone stays a deck follow-up ("make the presentation shorter")
-#   - slideshow/keynote/PowerPoint/ppt(x), and slide/pitch/sales/investor deck
-#     (space, hyphen or joined)
-#   - "slides" as a noun — the verb sense is excluded by its trailing particle
-#     ("the panel slides in", "revenue slides each summer")
-#   - a numbered, spelled-out, possessive or deck-positional single slide
-#     ("slide 3", "slide #2", "slide two", "the slide's title", "a closing
-#     slide", "on one slide") so deck FOLLOW-UPS stay on the HTML path; bare
-#     "a/the slide" is NOT enough ("revenue took a slide") and "slide-"
-#     compounds ("slide-out") are excluded
-#   - bare "deck" only with a topic preposition ("deck about X") or a
-#     making/request verb in the same sentence ("build a deck", "turn this
-#     into a deck", "I need a deck") — and never the idiom "on deck"
-_DECK_INTENT_RE = re.compile(
-    r"(?<!the )\bpresentations?\b(?!\s+layer\b)"
-    r"|\bthe\s+presentations?\b(?!\s+(?:layer|of)\b)"
-    r"|\bslideshows?\b"
-    r"|\bkeynotes?\b"
-    r"|\bpower\s*points?\b"
-    r"|\bpptx?\b"
-    r"|\b(?:slide|pitch|sales|investor)[\s-]*decks?\b"
-    r"|\bslides\b(?!\s+(?:in|out|up|down|into|onto|across|over|open|closed|each|every)\b)"
-    r"|\bslide\s*#?\s*\d+\b"
-    r"|\bslide\s+(?:one|two|three|four|five|six|seven|eight|nine|ten)\b"
-    r"|\bslide['\u2019]s\b"
-    r"|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth"
-    r"|last|next|previous|prev|cover|title|final|closing|opening|intro"
-    r"|another|new|one|single|each|every)\s+slides?\b(?!-)"
-    r"|(?<!on )\bdecks?\s+(?:about|on|for)\b"
-    r"|\b(?:create|make|build|generate|prepare|design|produce|draft|turn|convert"
-    r"|need|want|give\s+me|show\s+me|send\s+me|put\s+together)\b"
-    r"[^.?!\n]{0,60}?(?<!on )\bdecks?\b",
-    re.IGNORECASE,
-)
-# Diagram intent: diagram/flowchart nouns; an explicit "no diagram" opts out.
-# A residual false positive ("explain the architecture diagram") costs only a
-# prose turn without A2UI — accepted, unlike the deck branches above.
-_DIAGRAM_INTENT_RE = re.compile(
-    r"(?<!no )\bdiagrams?\b|\bflow[\s-]*charts?\b", re.IGNORECASE
-)
-
-
-def deck_intent(query: str) -> bool:
-    """True when the request asks for a presentation/slides/deck (word-boundary
-    matched — see ``_DECK_INTENT_RE``). Also used by the chat directive to decide
-    when the rich slide-design template (and the workspace deck palette) apply."""
-    return bool(_DECK_INTENT_RE.search(query or ""))
-
-
-def html_owned_intent(query: str) -> bool:
-    """True when the request is for a diagram/slides/presentation — handled by the
-    HTML renderer, not A2UI. Used by the chat path to disable A2UI composition
-    for these intents (A2UI no longer builds decks or diagrams)."""
-    q = query or ""
-    return bool(_DECK_INTENT_RE.search(q) or _DIAGRAM_INTENT_RE.search(q))
-
-
-def wants_rich_surface(text: str, query: str) -> bool:
-    """True when a rich surface is worth a composer LLM call: the user (or the
-    agent's purpose) asked for one this turn. Intent-driven ONLY.
-
-    A markdown table in the answer used to trigger composition on its own. It
-    produced a ``document`` surface that re-laid-out tables the reader had just
-    watched stream in — pure duplication under the chat's "never take away what
-    the reader saw" rule, for an answer nobody asked to be a surface. Markdown
-    tables render fine in chat; a surface has to be requested.
-
-    ``query`` carries the user's request AND (for crew/agent runs) the agent goal
-    / crew purpose, so a rich deliverable in the crew goal triggers even when the
-    chat prompt itself has no rich-intent keyword."""
-    intent = (query or "").lower()
-    body = text or ""
-    # Yield to an agent-authored diagram: a self-contained ```html/```svg block is
-    # rendered directly in chat as a %md-sandbox diagram, so composing an A2UI
-    # surface over it would double-render (or replace) the agent's own drawing.
-    # An app-owned deliverable must still compose if the model ignored its
-    # structured-output instructions and wrote HTML (e.g. an HTML quiz).
-    # Real diagrams/decks and unsolicited HTML retain their own renderer.
-    app_owned = infer_deliverable(query or "") and not html_owned_intent(query or "")
-    if re.search(r"```(?:html|svg)\s*\n", body, re.IGNORECASE) and not app_owned:
-        return False
-    return any(k in intent for k in RICH_INTENT)
 
 
 def _skip_composer(text: str, query: str, purpose: str) -> bool:

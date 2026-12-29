@@ -149,3 +149,9 @@ handler_module = load_handler_on_fake_base()
 
 
 DatabricksResponsesLLM = handler_module.DatabricksResponsesLLM
+
+#: The handler's request/response logging sibling, as the handler above imported
+#: it (its relative import resolves to the real module): patch its ``logger``.
+diagnostics_module = sys.modules[
+    "src.services.llm.handlers.databricks_responses_diagnostics"
+]

@@ -205,7 +205,8 @@ class TestGetServicePrincipalToken:
         }
 
         with patch(
-            "src.utils.databricks_auth.WorkspaceClient", return_value=mock_client
+            "src.utils.service_principal_oauth.WorkspaceClient",
+            return_value=mock_client,
         ):
             result = await auth._get_service_principal_token()
 
@@ -225,7 +226,8 @@ class TestGetServicePrincipalToken:
 
         with (
             patch(
-                "src.utils.databricks_auth.WorkspaceClient", return_value=mock_client
+                "src.utils.service_principal_oauth.WorkspaceClient",
+                return_value=mock_client,
             ),
             patch.object(
                 auth,
@@ -250,7 +252,8 @@ class TestGetServicePrincipalToken:
 
         with (
             patch(
-                "src.utils.databricks_auth.WorkspaceClient", return_value=mock_client
+                "src.utils.service_principal_oauth.WorkspaceClient",
+                return_value=mock_client,
             ),
             patch.object(
                 auth,
@@ -277,7 +280,8 @@ class TestGetServicePrincipalToken:
 
         with (
             patch(
-                "src.utils.databricks_auth.WorkspaceClient", return_value=mock_client
+                "src.utils.service_principal_oauth.WorkspaceClient",
+                return_value=mock_client,
             ),
             patch.object(
                 auth,
@@ -297,7 +301,7 @@ class TestGetServicePrincipalToken:
         )
         with (
             patch(
-                "src.utils.databricks_auth.WorkspaceClient",
+                "src.utils.service_principal_oauth.WorkspaceClient",
                 side_effect=Exception("sdk fail"),
             ),
             patch.object(
@@ -316,7 +320,7 @@ class TestGetServicePrincipalToken:
         )
         with (
             patch(
-                "src.utils.databricks_auth.WorkspaceClient",
+                "src.utils.service_principal_oauth.WorkspaceClient",
                 side_effect=Exception("sdk"),
             ),
             patch.object(
@@ -346,7 +350,7 @@ class TestDatabricksAuthHttpxMethods:
         mr.json.return_value = {"access_token": "tok", "expires_in": 7200}
         mc = AsyncMock()
         mc.post.return_value = mr
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.service_principal_oauth.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._manual_oauth_flow() == "tok"
@@ -370,7 +374,7 @@ class TestDatabricksAuthHttpxMethods:
         mr.json.return_value = {}
         mc = AsyncMock()
         mc.post.return_value = mr
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.service_principal_oauth.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._manual_oauth_flow() is None
@@ -385,7 +389,7 @@ class TestDatabricksAuthHttpxMethods:
         mr.text = "Bad"
         mc = AsyncMock()
         mc.post.return_value = mr
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.service_principal_oauth.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._manual_oauth_flow() is None
@@ -397,7 +401,7 @@ class TestDatabricksAuthHttpxMethods:
         )
         mc = AsyncMock()
         mc.post.side_effect = Exception("err")
-        with patch("src.utils.databricks_auth.httpx.AsyncClient") as M:
+        with patch("src.utils.service_principal_oauth.httpx.AsyncClient") as M:
             M.return_value.__aenter__ = AsyncMock(return_value=mc)
             M.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await auth._manual_oauth_flow() is None

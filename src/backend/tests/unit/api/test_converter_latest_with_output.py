@@ -17,8 +17,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.api.converter_router import get_converter_service, router
+from src.core.exception_handlers import kasal_error_handler
 from src.core.exceptions import KasalError
-from src.main import kasal_error_handler
 from src.schemas.conversion import ConversionHistoryResponse
 from src.services.powerbi.conversions import ConverterService
 

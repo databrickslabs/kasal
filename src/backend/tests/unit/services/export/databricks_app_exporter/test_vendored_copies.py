@@ -11,6 +11,7 @@ from src.services.export.databricks_app_exporter import (
 
 from .support import (
     CANONICAL_CODEX_HANDLER,
+    CODEX_HANDLER_SIBLINGS,
     CODEX_IMPORT_ALIASES,
     FRONTEND_A2UI_SOURCE_DIR,
     exported_files,
@@ -121,3 +122,22 @@ class TestResponsesHandlerVendor:
             "codex handler drift — re-copy "
             f"{CANONICAL_CODEX_HANDLER} into the template's agent_server/"
         )
+
+    @pytest.mark.parametrize("name", CODEX_HANDLER_SIBLINGS)
+    def test_codex_handler_siblings_in_sync_with_source(self, name):
+        """Each module the handler imports from its own directory is vendored
+        next to it and matches Kasal's canonical copy, compared as ASTs (see
+        test_codex_handler_in_sync_with_source). A missing canonical is a hard
+        failure, not a skip."""
+        canonical = CANONICAL_CODEX_HANDLER.parent / name
+        vendored = TEMPLATE_DIR / "agent_server" / name
+        assert vendored.is_file(), f"vendored {name} missing from the template"
+        assert canonical.is_file(), (
+            f"canonical {name} not found at {canonical} — the file moved; fix "
+            "CODEX_HANDLER_SIBLINGS rather than skipping"
+        )
+        want = ast.dump(ast.parse(canonical.read_text("utf-8")))
+        got = ast.dump(ast.parse(vendored.read_text("utf-8")))
+        assert (
+            got == want
+        ), f"{name} drift — re-copy {canonical} into the template's agent_server/"

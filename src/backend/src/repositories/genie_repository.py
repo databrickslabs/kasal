@@ -15,10 +15,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from src.repositories.genie.query_workflow import GenieQueryWorkflow
 from src.schemas.genie import (
     GenieAuthConfig,
-    GenieExecutionRequest,
-    GenieExecutionResponse,
     GenieGetMessageStatusRequest,
     GenieGetQueryResultRequest,
     GenieMessageStatus,
@@ -54,10 +53,13 @@ _FULL_FETCH_PAGE_SIZE = (
 _SPACES_MAX_RETRIES = 5  # 429 backoff attempts per page
 
 
-class GenieRepository:
+class GenieRepository(GenieQueryWorkflow):
     """
     Repository for interacting with Databricks Genie API.
     Follows the same authentication pattern as GenieTool.
+
+    ``execute_query`` (send a question and wait for the answer) is inherited
+    from ``genie.query_workflow``.
     """
 
     def __init__(self, auth_config: Optional[GenieAuthConfig] = None):
@@ -660,153 +662,6 @@ class GenieRepository:
         except Exception as e:
             logger.error(f"Error getting query result: {e}")
             return None
-
-    async def execute_query(
-        self, request: GenieExecutionRequest
-    ) -> GenieExecutionResponse:
-        """
-        Execute a complete Genie query workflow.
-        Sends a message and waits for the result.
-
-        Args:
-            request: Execution request
-
-        Returns:
-            GenieExecutionResponse with the result
-        """
-        try:
-            # Send the message
-            send_response = await self.send_message(
-                GenieSendMessageRequest(
-                    space_id=request.space_id,
-                    conversation_id=request.conversation_id,
-                    message=request.question,
-                )
-            )
-
-            if not send_response:
-                return GenieExecutionResponse(
-                    conversation_id="",
-                    message_id="",
-                    status=GenieQueryStatus.FAILED,
-                    error="Failed to send message to Genie",
-                )
-
-            # Wait for the message to complete
-            start_time = time.time()
-            timeout = request.timeout or 120
-            retry_count = 0
-            max_retries = request.max_retries or 3
-
-            while (time.time() - start_time) < timeout:
-                # Check message status
-                status = await self.get_message_status(
-                    GenieGetMessageStatusRequest(
-                        space_id=request.space_id,
-                        conversation_id=send_response.conversation_id,
-                        message_id=send_response.message_id,
-                    )
-                )
-
-                if status == GenieMessageStatus.COMPLETED:
-                    # Get the query result
-                    query_result = await self.get_query_result(
-                        GenieGetQueryResultRequest(
-                            space_id=request.space_id,
-                            conversation_id=send_response.conversation_id,
-                            message_id=send_response.message_id,
-                        )
-                    )
-
-                    if query_result and query_result.status == GenieQueryStatus.SUCCESS:
-                        # Extract response text
-                        result_text = self._extract_response_text(query_result)
-
-                        return GenieExecutionResponse(
-                            conversation_id=send_response.conversation_id,
-                            message_id=send_response.message_id,
-                            status=GenieQueryStatus.SUCCESS,
-                            result=result_text,
-                            query_result=query_result,
-                        )
-                    elif (
-                        query_result and query_result.status == GenieQueryStatus.FAILED
-                    ):
-                        return GenieExecutionResponse(
-                            conversation_id=send_response.conversation_id,
-                            message_id=send_response.message_id,
-                            status=GenieQueryStatus.FAILED,
-                            error=query_result.error or "Query failed",
-                        )
-
-                elif status == GenieMessageStatus.FAILED:
-                    retry_count += 1
-                    if retry_count >= max_retries:
-                        return GenieExecutionResponse(
-                            conversation_id=send_response.conversation_id,
-                            message_id=send_response.message_id,
-                            status=GenieQueryStatus.FAILED,
-                            error="Message processing failed",
-                        )
-                    logger.warning(f"Message failed, retry {retry_count}/{max_retries}")
-
-                # Wait before next check
-                await asyncio.sleep(2)
-
-            # Timeout
-            return GenieExecutionResponse(
-                conversation_id=send_response.conversation_id,
-                message_id=send_response.message_id,
-                status=GenieQueryStatus.FAILED,
-                error=f"Query timed out after {timeout} seconds",
-            )
-
-        except Exception as e:
-            logger.error(f"Error executing query: {e}")
-            return GenieExecutionResponse(
-                conversation_id=request.conversation_id or "",
-                message_id="",
-                status=GenieQueryStatus.FAILED,
-                error=str(e),
-            )
-
-    def _extract_response_text(self, query_result: GenieQueryResult) -> str:
-        """
-        Extract readable response text from query result.
-
-        Args:
-            query_result: The query result
-
-        Returns:
-            Formatted response text
-        """
-        response_parts = []
-
-        # Add main result if available
-        if query_result.result:
-            if isinstance(query_result.result, str):
-                response_parts.append(query_result.result)
-            elif isinstance(query_result.result, dict):
-                response_parts.append(str(query_result.result))
-
-        # Add SQL query if available
-        if query_result.sql:
-            response_parts.append(f"SQL Query:\n{query_result.sql}")
-
-        # Add data summary if available
-        if query_result.data and query_result.columns:
-            response_parts.append(f"Results: {query_result.row_count} rows")
-            # Add first few rows as preview
-            if len(query_result.data) > 0:
-                preview_rows = query_result.data[:5]
-                response_parts.append("Preview:")
-                response_parts.extend(str(row) for row in preview_rows)
-
-        return (
-            "\n\n".join(response_parts)
-            if response_parts
-            else "No response content found"
-        )
 
     async def aclose(self) -> None:
         """Close the async HTTP client."""

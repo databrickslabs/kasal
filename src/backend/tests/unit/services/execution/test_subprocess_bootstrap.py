@@ -2,15 +2,18 @@
 Unit tests for src/services/execution/subprocess_bootstrap.py
 """
 
+import importlib
 import io
 import logging
 import os
+import pkgutil
 import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.services.execution.subprocess_bootstrap import (
+    RUN_LOGGERS,
     configure_subprocess_logging,
     prepare_child_environment,
     restore_stdout_stderr,
@@ -320,6 +323,38 @@ class TestPackageLoggersAreRouted:
                 logging.getLogger(name).setLevel(level)
             for name in self.PACKAGES:
                 logging.getLogger(name).propagate = True
+
+
+class TestToolHelperLoggersAreRouted:
+    """The helper packages of the tool factory and the Jobs tool log to the run's
+    file, like the modules they were split from.
+
+    ``tool_factory_utils`` is a sibling of ``tool_factory``, not a child of its
+    logger: without its own entry the Genie, Jobs and AgentBricks builders'
+    "Creating ... with config" lines never reached crew.log.
+    """
+
+    @pytest.mark.parametrize(
+        "package_name",
+        [
+            "src.services.tools.tool_factory_utils",
+            "src.services.tools.databricks_jobs_utils",
+        ],
+    )
+    def test_every_helper_module_logs_under_a_run_logger(self, package_name):
+        package = importlib.import_module(package_name)
+        modules = [
+            importlib.import_module(f"{package_name}.{info.name}")
+            for info in pkgutil.iter_modules(package.__path__)
+        ]
+        loggers = {m.__name__: m.logger.name for m in modules if hasattr(m, "logger")}
+        assert loggers, package_name
+        unrouted = {
+            module: name
+            for module, name in loggers.items()
+            if not any(name == run or name.startswith(f"{run}.") for run in RUN_LOGGERS)
+        }
+        assert not unrouted
 
 
 class TestPrepareChildEnvironment:

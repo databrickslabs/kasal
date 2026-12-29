@@ -1,6 +1,7 @@
 """DatabricksAppExporter: the rendered bundle's tree and validity, and what it bakes into the app config."""
 
 import ast
+import json
 
 import pytest
 import yaml
@@ -99,6 +100,18 @@ class TestExportedBundleStructure:
         for f in (await exporter.export(crew_data, {}))["files"]:
             if f["path"].endswith((".yaml", ".yml")):
                 yaml.safe_load(f["content"])
+
+    @pytest.mark.asyncio
+    async def test_rendered_json_is_valid(self, exporter, crew_data):
+        """Includes frontend/src/baked.json, which is only JSON once rendered."""
+        rendered = [
+            f
+            for f in (await exporter.export(crew_data, {}))["files"]
+            if f["path"].endswith(".json")
+        ]
+        assert "frontend/src/baked.json" in {f["path"] for f in rendered}
+        for f in rendered:
+            json.loads(f["content"])
 
     @pytest.mark.asyncio
     async def test_skips_binary_junk_in_template_tree(self, exporter, crew_data):

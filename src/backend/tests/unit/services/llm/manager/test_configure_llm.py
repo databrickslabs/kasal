@@ -48,7 +48,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="ds-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("deepseek-chat", "group-1", 0.5)
             MockLLM.assert_called_once()
@@ -69,7 +69,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="sk-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("gpt-4o", "group-1", None)
             call_kwargs = MockLLM.call_args[1]
@@ -95,7 +95,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="sk-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("gpt-5", "group-1", 0.7)
             call_kwargs = MockLLM.call_args[1]
@@ -119,7 +119,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="sk-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("gpt-4o", "group-1", 0.3)
             assert MockLLM.call_args[1]["temperature"] == 0.3
@@ -137,7 +137,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="kimi-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("kimi-k2.7-code", "group-1", 0.0)
             call_kwargs = MockLLM.call_args[1]
@@ -156,7 +156,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="ant-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm(
                 "claude-3-5-sonnet-20241022", "group-1", 0.3
@@ -171,7 +171,7 @@ class TestConfigureCrewaiLlm:
         with (
             p_session,
             p_service,
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("llama3.2-latest", "group-1", None)
             call_kwargs = MockLLM.call_args[1]
@@ -206,7 +206,7 @@ class TestConfigureCrewaiLlm:
                 "src.services.llm.manager.DatabricksURLUtils.construct_serving_endpoints_url",
                 return_value="https://example.com/serving-endpoints",
             ),
-            patch("src.services.llm.manager.DatabricksRetryLLM") as MockRetryLLM,
+            patch("src.services.llm.llm_builders.DatabricksRetryLLM") as MockRetryLLM,
         ):
             await LLMManager.configure_kasal_llm(
                 "databricks-llama-4-maverick", "group-1", 0.7
@@ -342,7 +342,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="gem-key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
             patch.dict(os.environ, {}, clear=False),
         ):
             await LLMManager.configure_kasal_llm("gemini-2.0-flash", "group-1", None)
@@ -361,7 +361,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value=None,
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
             patch.dict(os.environ, {}, clear=False),
         ):
             await LLMManager.configure_kasal_llm("gemini-2.0-flash", "group-1", None)
@@ -375,7 +375,7 @@ class TestConfigureCrewaiLlm:
         with (
             p_session,
             p_service,
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("custom-model", "group-1", None)
             call_kwargs = MockLLM.call_args[1]
@@ -406,7 +406,7 @@ class TestConfigureCrewaiLlm:
                 "src.services.llm.manager.DatabricksURLUtils.construct_serving_endpoints_url",
                 return_value="https://example.com/serving-endpoints",
             ),
-            patch("src.services.llm.manager.DatabricksRetryLLM") as MockRetryLLM,
+            patch("src.services.llm.llm_builders.DatabricksRetryLLM") as MockRetryLLM,
         ):
             await LLMManager.configure_kasal_llm(
                 "databricks-llama-4-maverick", "group-1", 0.5
@@ -426,7 +426,7 @@ class TestConfigureCrewaiLlm:
                 new_callable=AsyncMock,
                 return_value="key",
             ),
-            patch("src.services.llm.manager.LLM") as MockLLM,
+            patch("src.services.llm.llm_builders.LLM") as MockLLM,
         ):
             await LLMManager.configure_kasal_llm("gpt-4o", "group-1", None)
             call_kwargs = MockLLM.call_args[1]

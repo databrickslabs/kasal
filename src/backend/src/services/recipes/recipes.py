@@ -15,34 +15,29 @@ status write, and it back-fills history on first pass.
 """
 
 import logging
-import random
-import statistics
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.execution_history import ExecutionHistory
-from src.models.workflow_recipe_trial import (
-    ARM_CONTROL,
-    ARM_EXEMPLAR,
-    ARM_NONE,
-    ARMS,
-)
 from src.repositories.workflow_recipe_repository import WorkflowRecipeRepository
 from src.repositories.workflow_recipe_trial_repository import (
     WorkflowRecipeTrialRepository,
 )
 from src.services.recipes.distil import (
     _SHAPE_SIGNALS,
-    _roles,
-    _task_names,
     build_intent_text,
     intent_hash,
     trace_shape,
 )
-from src.services.settings.engine_settings import setting as engine_setting
+from src.services.recipes.exemplars import ExemplarDecision as ExemplarDecision
+from src.services.recipes.exemplars import decide_exemplars
+from src.services.recipes.recipe_settings import (
+    configured_min_similarity,
+    exemplars_enabled,
+    mine_batch,
+)
+from src.services.recipes.trials import RecipeMeasurementMixin
 
 logger = logging.getLogger(__name__)
 
@@ -57,89 +52,13 @@ _MINEABLE_EXECUTION_TYPES = {"crew"}
 _MINEABLE_STATUS = "COMPLETED"
 
 
-def _mine_batch() -> int:
-    return int(engine_setting("workflow_recipe_mine_batch"))
+class WorkflowRecipeService(RecipeMeasurementMixin):
+    """Distils finished crew runs into recipes.
 
-
-# Minimum cosine similarity for a recipe to be offered for reuse.
-#
-# Measured on the dev corpus (51 recipes, local nomic-embed-text): genuinely
-# matching prompts scored 0.818 / 0.826 / 0.831, while an unrelated prompt
-# ("build me a snake game in python") topped out at 0.456. 0.75 sits in that gap
-# with margin on the noise side, because the costs are asymmetric — missing a
-# reusable crew just means generating it as before, whereas offering the wrong
-# crew wastes the user's attention and erodes trust in every later suggestion.
-#
-# The absolute scale is MODEL-DEPENDENT: swapping the embedder (dev Ollama vs
-# production databricks-gte-large-en) shifts these numbers, so re-measure before
-# assuming this default transfers. Hence the env override.
-def configured_min_similarity() -> float:
-    return float(engine_setting("workflow_recipe_min_similarity"))
-
-
-# Kill-switch for feeding past crews into generation as few-shot examples. The
-# real gate is curation (only human-blessed recipes are ever used, so this is
-# inert until a workspace curates), but a single switch to turn the whole
-# behaviour off is worth having when diagnosing a generation regression.
-def exemplars_enabled() -> bool:
-    return bool(engine_setting("workflow_recipe_exemplars"))
-
-
-# Fraction of ELIGIBLE generations (those that found a blessed, above-threshold
-# match) that are deliberately denied their exemplars and recorded as controls.
-#
-# This is the only thing that makes the effectiveness report mean anything.
-# Without it the comparison available is "generations that matched a past crew"
-# vs "generations that did not" — but matching a past crew IS the definition of
-# repeat work, and repeat work succeeds more often on its own merits. That
-# comparison would credit the feature for the familiarity of the request and
-# would look good even if the exemplar text were replaced with lorem ipsum.
-#
-# Default 0.0 (off): a holdout is a real cost — some fraction of users get a
-# deliberately worse-informed generation — so it is opted into for a measurement
-# window, not left running. 0.2 for a few hundred generations is enough to see a
-# large effect; small effects need more than a single workspace can produce.
-def holdout_fraction() -> float:
-    return float(engine_setting("workflow_recipe_holdout"))
-
-
-@dataclass
-class ExemplarDecision:
-    """What the recipe library contributed to ONE crew generation.
-
-    Returned instead of a bare string because the string is the only part
-    generation needs, and everything else is the part measurement needs — the
-    candidates considered, the arm assigned, and (later) the ids of what was
-    produced. Bundling them keeps the caller from having to re-run retrieval to
-    find out what it was given.
+    Retrieval, curation and the trial write live here; the exemplar decision is
+    in ``exemplars``, and trial linking plus the effectiveness report are mixed in
+    from ``trials``.
     """
-
-    text: str = ""
-    arm: str = ARM_NONE
-    candidates: List[Dict[str, Any]] = field(default_factory=list)
-    injected_recipe_ids: List[int] = field(default_factory=list)
-    # First line of each injected recipe's intent, for telling the user AFTER
-    # the fact that this build drew on crews they approved. Deliberately a
-    # notification, not a prompt: an approval step on every generation would
-    # tax the common case to confirm something the user already said yes to
-    # when they marked the recipe good.
-    injected_labels: List[str] = field(default_factory=list)
-    prompt: str = ""
-
-    @property
-    def blessed_count(self) -> int:
-        return sum(1 for c in self.candidates if c.get("curation") == "good")
-
-    @property
-    def best_similarity(self) -> Optional[float]:
-        scores: List[float] = [
-            c["similarity"] for c in self.candidates if c.get("similarity")
-        ]
-        return max(scores) if scores else None
-
-
-class WorkflowRecipeService:
-    """Distils finished crew runs into recipes."""
 
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -165,7 +84,7 @@ class WorkflowRecipeService:
         away, which is exactly how the sweep failed to converge.
         """
         return await self.execution_service.get_recent_runs(
-            limit=_mine_batch(), status=_MINEABLE_STATUS
+            limit=mine_batch(), status=_MINEABLE_STATUS
         )
 
     async def _trace_shape(self, job_id: str) -> Dict[str, Any]:
@@ -406,80 +325,7 @@ class WorkflowRecipeService:
             )
             return decision
 
-        # Every candidate considered, not just the ones used: a report showing
-        # "no exemplars ever injected" is unreadable without knowing whether
-        # retrieval found nothing or found things nobody had curated.
-        decision.candidates = [
-            {
-                "recipe_id": r.id,
-                "similarity": round(float(s), 4),
-                "curation": getattr(r, "curation", None),
-            }
-            for r, s in hits
-        ]
-
-        blessed = [
-            (r, s)
-            for r, s in hits
-            if getattr(r, "curation", None) == "good"
-            and s >= configured_min_similarity()
-        ][:limit]
-        if not blessed:
-            return decision  # arm stays ARM_NONE
-
-        if self._assign_to_holdout():
-            decision.arm = ARM_CONTROL
-            logger.info(
-                f"[WorkflowRecipes] Holdout: withholding {len(blessed)} exemplar(s) "
-                "from this generation (control arm)"
-            )
-            return decision
-
-        decision.arm = ARM_EXEMPLAR
-        decision.injected_recipe_ids = [r.id for r, _ in blessed]
-        decision.injected_labels = [
-            (r.intent_text or "").splitlines()[0][:120] for r, _ in blessed
-        ]
-        decision.text = self._format_exemplars(blessed)
-        return decision
-
-    @staticmethod
-    def _assign_to_holdout() -> bool:
-        """Randomly, per generation, at ``holdout_fraction()``.
-
-        Per generation rather than per prompt: assigning by prompt hash would be
-        stable, but a workspace repeats a handful of intents, so a hash split
-        would put whole intents permanently in one arm and compare different
-        WORK rather than different treatment.
-        """
-        fraction = holdout_fraction()
-        return fraction > 0.0 and random.SystemRandom().random() < fraction
-
-    @staticmethod
-    def _format_exemplars(blessed: List[Tuple[Any, float]]) -> str:
-        """The few-shot block itself — shape and tools, never the full graph."""
-        blocks = []
-        for recipe, score in blessed:
-            blocks.append(
-                f"--- Previously built for: {recipe.intent_text.splitlines()[0]}\n"
-                f"Agents ({len(recipe.agents_yaml or {})}): "
-                f"{', '.join(_roles(recipe.agents_yaml))}\n"
-                f"Tasks ({len(recipe.tasks_yaml or {})}): "
-                f"{', '.join(_task_names(recipe.tasks_yaml))}\n"
-                f"Tools actually used: {', '.join(recipe.tool_names or []) or 'none'}\n"
-                f"MCP servers: {', '.join(recipe.mcp_servers or []) or 'none'}"
-            )
-            logger.info(
-                f"[WorkflowRecipes] Exemplar recipe={recipe.id} similarity={score:.3f}"
-            )
-
-        return (
-            "\n\nPREVIOUSLY SUCCESSFUL CREWS IN THIS WORKSPACE\n"
-            "These were built for similar requests and a human marked them good. "
-            "Treat them as evidence of what works here — the shape of the team, "
-            "which tools mattered — not as a template to copy. The current "
-            "request takes precedence wherever they differ.\n\n" + "\n\n".join(blocks)
-        )
+        return decide_exemplars(decision, hits, limit)
 
     # ---------------------------------------------------------------- curation
 
@@ -767,154 +613,6 @@ class WorkflowRecipeService:
         except Exception as trial_err:  # noqa: BLE001 — never disturb generation
             logger.warning(f"[WorkflowRecipes] Trial not recorded: {trial_err}")
             return None
-
-    async def link_trials(self, limit: int = 200) -> int:
-        """Attach each trial to the run its generated crew produced, if any.
-
-        The join is exact, not fuzzy: a crew execution stores its agents under
-        ``agents_yaml`` keys of the form ``agent_<database id>``, and the trial
-        holds the ids the generation created. Anything else — matching on prompt
-        text, or on timing — would silently attribute the wrong run and quietly
-        corrupt the very comparison this exists to make.
-
-        Most trials never link, and that is expected: generated crews get edited,
-        abandoned, or merged into a bigger canvas. Returns how many were linked.
-        """
-        trials = await self.trial_repository.list_unlinked(limit=limit)
-        if not trials:
-            return 0
-
-        # One scan of recent crew runs, reused across every pending trial —
-        # cheaper than a query per trial, and the candidate window is small.
-        executions = await self._recent_crew_executions(limit=_mine_batch())
-        by_agent_id: Dict[str, Any] = {}
-        for execution in executions:
-            inputs = execution.inputs if isinstance(execution.inputs, dict) else {}
-            for key in inputs.get("agents_yaml") or {}:
-                agent_id = str(key).removeprefix("agent_")
-                # Keep the EARLIEST run for an agent id: that is the first time
-                # the generated crew was exercised, before any later editing.
-                if agent_id not in by_agent_id:
-                    by_agent_id[agent_id] = execution
-
-        linked = 0
-        for trial in trials:
-            first_run = next(
-                (by_agent_id[a] for a in (trial.agent_ids or []) if a in by_agent_id),
-                None,
-            )
-            if first_run is None:
-                continue
-            shape = await self._trace_shape(first_run.job_id)
-            trial.linked_job_id = first_run.job_id
-            trial.linked_at = datetime.utcnow()
-            trial.outcome_status = first_run.status
-            trial.outcome_duration_ms = shape.get("duration_ms")
-            trial.outcome_error_spans = shape.get("error_span_count")
-            trial.outcome_tool_calls = shape.get("tool_call_count")
-            linked += 1
-
-        if linked:
-            await self.session.commit()
-        return linked
-
-    async def _recent_crew_executions(self, limit: int = 100) -> List[ExecutionHistory]:
-        """Recent runs in any terminal or running state.
-
-        Unlike mining, this does NOT filter to COMPLETED — a generation that
-        produced a crew which then failed is exactly the outcome the report needs
-        to count, and dropping it would leave only successes in both arms.
-        """
-        return await self.execution_service.get_recent_runs(limit=limit)
-
-    async def effectiveness(
-        self, group_ids: List[str], days: int = 30
-    ) -> Dict[str, Any]:
-        """Did injecting exemplars change anything? Reported per arm.
-
-        Read the arms as three populations, not two:
-        ``none_available`` is every generation the library had nothing blessed
-        for — the baseline the workspace lives with today. ``exemplar`` and
-        ``control`` are the comparison, and ONLY that pair is a fair one: both
-        had a blessed match available, so they differ in treatment rather than in
-        how familiar the request was.
-
-        With no holdout configured the control arm is empty and the report says
-        so. That is the honest state — coverage and injection rate are still
-        real, but any outcome difference against ``none_available`` is
-        confounded by repeat-vs-novel work and is labelled as such.
-        """
-        since = datetime.utcnow() - timedelta(days=days) if days else None
-        trials = await self.trial_repository.list_for_report(group_ids, since=since)
-
-        arms = {
-            arm: self._summarize_arm([t for t in trials if t.arm == arm])
-            for arm in ARMS
-        }
-        total = len(trials)
-        with_candidates = sum(1 for t in trials if (t.candidate_count or 0) > 0)
-        with_blessed = sum(1 for t in trials if (t.blessed_count or 0) > 0)
-
-        return {
-            "window_days": days,
-            "generations": total,
-            # Coverage answers "does the library know anything about what people
-            # ask?" — the ceiling on how much this feature could ever matter.
-            "with_candidates": with_candidates,
-            "with_blessed_candidates": with_blessed,
-            "coverage_rate": round(with_candidates / total, 4) if total else None,
-            "injection_rate": (
-                round(arms[ARM_EXEMPLAR]["generations"] / total, 4) if total else None
-            ),
-            "holdout_fraction": holdout_fraction(),
-            "min_similarity": configured_min_similarity(),
-            "arms": arms,
-            "comparable": (
-                arms[ARM_EXEMPLAR]["generations"] > 0
-                and arms[ARM_CONTROL]["generations"] > 0
-            ),
-            "note": (
-                "exemplar vs control is the only unconfounded comparison; "
-                "none_available is repeat-vs-novel work and differs for reasons "
-                "that have nothing to do with exemplars"
-            ),
-        }
-
-    @staticmethod
-    def _summarize_arm(trials: List[Any]) -> Dict[str, Any]:
-        """Outcome rates for one arm. Rates are over LINKED trials only.
-
-        Dividing completions by all trials would count "never run" as "did not
-        complete", which is not a failure of the crew — the user simply never
-        pressed go. The linked count is reported alongside so a rate computed on
-        three runs is visibly a rate computed on three runs.
-        """
-        linked = [t for t in trials if t.linked_job_id]
-        completed = [
-            t for t in linked if (t.outcome_status or "").upper() == "COMPLETED"
-        ]
-        durations = [t.outcome_duration_ms for t in linked if t.outcome_duration_ms]
-        errors = [
-            t.outcome_error_spans for t in linked if t.outcome_error_spans is not None
-        ]
-        agents = [t.agent_count for t in trials if t.agent_count is not None]
-        tasks = [t.task_count for t in trials if t.task_count is not None]
-
-        def _median(values: List[Any]) -> Optional[float]:
-            return round(statistics.median(values), 2) if values else None
-
-        return {
-            "generations": len(trials),
-            "linked_runs": len(linked),
-            "completed": len(completed),
-            "completion_rate": (
-                round(len(completed) / len(linked), 4) if linked else None
-            ),
-            "median_duration_ms": _median(durations),
-            "median_error_spans": _median(errors),
-            "median_agents": _median(agents),
-            "median_tasks": _median(tasks),
-        }
 
     # ------------------------------------------------------------------ sweeper
 

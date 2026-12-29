@@ -127,7 +127,7 @@ async def _prepared_eval_run(maker, agents_yaml, tasks_yaml):
     """One evaluation run, frozen and prepared as the eval path does it."""
     agents_over, tasks_over = copy.deepcopy(agents_yaml), copy.deepcopy(tasks_yaml)
     for entity in [*agents_over.values(), *tasks_over.values()]:
-        entity.pop("_field_prefix", None)  # crew_runner._apply_fields does this
+        entity.pop("_field_prefix", None)  # candidate_executor._apply_fields does this
     config = CrewConfig(
         agents_yaml=agents_over,
         tasks_yaml=tasks_over,

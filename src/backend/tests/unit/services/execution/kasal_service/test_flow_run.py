@@ -38,7 +38,7 @@ class TestRunFlowExecution:
         mock_flow.flow_config = {}
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -56,7 +56,7 @@ class TestRunFlowExecution:
                 mock_flow_repo.return_value = mock_flow_repo_inst
 
                 with patch(
-                    "src.services.execution.kasal_service.KasalFlowService"
+                    "src.services.execution.kasal_flow_runs.KasalFlowService"
                 ) as mock_flow_svc:
                     mock_flow_svc_inst = MagicMock()
                     mock_flow_svc_inst.run_flow = AsyncMock(
@@ -81,7 +81,7 @@ class TestRunFlowExecution:
         edges = []
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -90,7 +90,7 @@ class TestRunFlowExecution:
             mock_factory.return_value = mock_context
 
             with patch(
-                "src.services.execution.kasal_service.KasalFlowService"
+                "src.services.execution.kasal_flow_runs.KasalFlowService"
             ) as mock_flow_svc:
                 mock_flow_svc_inst = MagicMock()
                 mock_flow_svc_inst.run_flow = AsyncMock(
@@ -115,7 +115,7 @@ class TestRunFlowExecution:
         job_id = "flow-job-3"
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -155,7 +155,7 @@ class TestRunFlowExecution:
         nodes = [{"id": "node-1"}]
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -164,7 +164,7 @@ class TestRunFlowExecution:
             mock_factory.return_value = mock_context
 
             with patch(
-                "src.services.execution.kasal_service.KasalFlowService"
+                "src.services.execution.kasal_flow_runs.KasalFlowService"
             ) as mock_flow_svc:
                 mock_flow_svc_inst = MagicMock()
                 mock_flow_svc_inst.run_flow = AsyncMock(
@@ -202,7 +202,7 @@ class TestGetFlowExecution:
         execution_id = 1
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -211,7 +211,7 @@ class TestGetFlowExecution:
             mock_factory.return_value = mock_context
 
             with patch(
-                "src.services.execution.kasal_service.KasalFlowService"
+                "src.services.execution.kasal_flow_runs.KasalFlowService"
             ) as mock_flow_svc:
                 mock_flow_svc_inst = MagicMock()
                 mock_flow_svc_inst.get_flow_execution = AsyncMock(
@@ -232,7 +232,7 @@ class TestGetFlowExecution:
         execution_id = 1
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -241,7 +241,7 @@ class TestGetFlowExecution:
             mock_factory.return_value = mock_context
 
             with patch(
-                "src.services.execution.kasal_service.KasalFlowService"
+                "src.services.execution.kasal_flow_runs.KasalFlowService"
             ) as mock_flow_svc:
                 mock_flow_svc_inst = MagicMock()
                 mock_flow_svc_inst.get_flow_execution = AsyncMock(
@@ -267,7 +267,7 @@ class TestGetFlowExecutionsByFlow:
         flow_id = str(uuid.uuid4())
 
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session"
+            "src.services.execution.kasal_flow_runs.routed_scoped_session"
         ) as mock_factory:
             mock_session = MagicMock()
             mock_context = MagicMock()
@@ -276,7 +276,7 @@ class TestGetFlowExecutionsByFlow:
             mock_factory.return_value = mock_context
 
             with patch(
-                "src.services.execution.kasal_service.KasalFlowService"
+                "src.services.execution.kasal_flow_runs.KasalFlowService"
             ) as mock_flow_svc:
                 mock_flow_svc_inst = MagicMock()
                 mock_flow_svc_inst.get_flow_executions_by_flow = AsyncMock(

@@ -338,7 +338,7 @@ class TestDeferredRunNameGeneration:
         )
 
         with (
-            patch("src.services.execution.service.ExecutionNameService") as name_cls,
+            patch("src.services.execution.run_worker.ExecutionNameService") as name_cls,
             patch(
                 "src.services.execution.status.ExecutionStatusService.update_run_name",
                 new=AsyncMock(return_value=True),
@@ -362,7 +362,9 @@ class TestDeferredRunNameGeneration:
     async def test_deferred_rename_failure_is_swallowed_and_keeps_placeholder(self):
         ExecutionService.executions["job-fail"] = {"run_name": "placeholder"}
 
-        with patch("src.services.execution.service.ExecutionNameService") as name_cls:
+        with patch(
+            "src.services.execution.run_worker.ExecutionNameService"
+        ) as name_cls:
             name_cls.create.side_effect = RuntimeError("LLM unavailable")
             # Must not raise — the placeholder simply remains.
             await ExecutionService._generate_run_name_async(

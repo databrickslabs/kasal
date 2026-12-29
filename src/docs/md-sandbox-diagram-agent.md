@@ -60,7 +60,7 @@ behaviors are engine-side:
 - **Routing is word-boundary matched, not substring.** A turn is owned by the
   HTML renderer (and A2UI composition disabled) only when the request actually
   asks for a presentation/slides/deck/diagram — `deck_intent` /
-  `html_owned_intent` in `services/a2ui/compose.py`. Incidental mentions
+  `html_owned_intent` in `services/a2ui/request_intent.py`. Incidental mentions
   ("how do slide-out panels work?", "what's on deck today?") stay on the normal
   A2UI path. Deck follow-ups ("make slide 3 blue", "change the title slide")
   stay on the HTML path.

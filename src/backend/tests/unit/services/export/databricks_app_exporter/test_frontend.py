@@ -121,14 +121,15 @@ class TestExportedFrontend:
     async def test_starter_prompts_token_is_valid_json(self, exporter, crew_data):
         """The starter-prompts token must render to a valid JS/JSON array literal."""
 
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
-        ]
-        assert "{{STARTER_PROMPTS_JSON}}" not in app  # token substituted
-        m = re.search(r"const STARTER_PROMPTS: string\[\] = (.+)", app)
-        assert m, "STARTER_PROMPTS declaration missing"
-        prompts = json.loads(m.group(1).strip())
+        files = exported_files(await exporter.export(crew_data, {}))
+        baked = files["frontend/src/baked.json"]
+        assert "{{STARTER_PROMPTS_JSON}}" not in baked  # token substituted
+        prompts = json.loads(baked)["starterPrompts"]
         assert isinstance(prompts, list)
+        assert (
+            "STARTER_PROMPTS: string[] = baked.starterPrompts"
+            in files["frontend/src/baked.ts"]
+        ), "STARTER_PROMPTS declaration missing"
         # crew_data's tasks contain {placeholders}, so they are filtered out.
         assert prompts == []
 
@@ -160,11 +161,29 @@ class TestExportedFrontend:
                 }
             ],
         }
-        app = exported_files(await exporter.export(crew, {}))["frontend/src/App.tsx"]
-        m = re.search(r"const STARTER_PROMPTS: string\[\] = (.+)", app)
-        prompts = json.loads(m.group(1).strip())
+        baked = exported_files(await exporter.export(crew, {}))[
+            "frontend/src/baked.json"
+        ]
+        prompts = json.loads(baked)["starterPrompts"]
         # First sentence of the task description becomes a starter prompt.
         assert prompts == ["Analyze quarterly sales performance by region."]
+
+    @pytest.mark.asyncio
+    async def test_display_name_with_a_quote_stays_a_valid_literal(
+        self, exporter, crew_data
+    ):
+        """The sidebar title used to be baked as `{'{{DISPLAY_NAME}}'}` in App.tsx,
+        so a crew named "Bob's crew" closed the string early and the deployed
+        app's `vite build` failed. It is now a JSON string literal in baked.json."""
+        crew = dict(crew_data, name="Bob's crew")
+        files = exported_files(await exporter.export(crew, {}))
+        assert json.loads(files["frontend/src/baked.json"])["displayName"] == (
+            "Bob'S Crew"
+        )
+        assert (
+            "DISPLAY_NAME: string = baked.displayName" in files["frontend/src/baked.ts"]
+        )
+        assert "{DISPLAY_NAME}" in files["frontend/src/components/Sidebar.tsx"]
 
     @pytest.mark.asyncio
     async def test_server_serves_static_without_chat_proxy(self, exporter, crew_data):
@@ -215,7 +234,7 @@ class TestDatabricksAppKasalUI:
     @pytest.mark.asyncio
     async def test_composer_matches_kasal(self, exporter, crew_data):
         app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
+            "frontend/src/components/Composer.tsx"
         ]
         # Sparkle icon + up-arrow send (Kasal's input), placeholder wording.
         assert "Sparkles" in app and "ArrowUp" in app
@@ -226,7 +245,7 @@ class TestDatabricksAppKasalUI:
     @pytest.mark.asyncio
     async def test_session_list_matches_kasal(self, exporter, crew_data):
         app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
+            "frontend/src/components/Sidebar.tsx"
         ]
         assert "MoreVertical" in app  # vertical kebab like Kasal
         assert "Recent" in app  # section label
@@ -240,15 +259,15 @@ class TestDatabricksAppCitations:
 
     @pytest.mark.asyncio
     async def test_citation_directive_applied_to_agents(self, exporter, crew_data):
-        agent = exported_files(await exporter.export(crew_data, {}))[
-            "agent_server/agent.py"
-        ]
-        assert 'CITATIONS_ENABLED = os.environ.get("CITATIONS"' in agent
-        assert "CITATION_DIRECTIVE = (" in agent
-        assert "def _with_citations(backstory: str)" in agent
+        files = exported_files(await exporter.export(crew_data, {}))
+        agent = files["agent_server/agent.py"]
+        settings = files["agent_server/answer_settings.py"]
+        assert 'CITATIONS_ENABLED = _env_flag("CITATIONS", "true")' in settings
+        assert "CITATION_DIRECTIVE = (" in settings
+        assert "def with_citations(backstory: str)" in settings
         # Applied to BOTH the crew agents and the single chat agent.
-        assert 'backstory=_with_citations(cfg["backstory"])' in agent
-        assert agent.count("_with_citations(") >= 2
+        assert 'backstory=with_citations(cfg["backstory"])' in agent
+        assert agent.count("with_citations(") >= 2
 
     @pytest.mark.asyncio
     async def test_citations_documented_in_env(self, exporter, crew_data):
@@ -269,7 +288,7 @@ class TestDatabricksAppCitations:
         assert "export function linkifyCitations" in md
         # Both markdown surfaces use the shared renderer + linkifier.
         for path in (
-            "frontend/src/App.tsx",
+            "frontend/src/components/Thread.tsx",
             "frontend/src/a2ui/components/primitives.tsx",
         ):
             src = files[path]

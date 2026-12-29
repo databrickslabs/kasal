@@ -124,7 +124,8 @@ a transaction the service is still composing, so a later failure in the same
 service call can no longer roll the earlier writes back.
 
 Two repositories still commit their injected session and are the exception, not
-the pattern (`execution_history_repository` — behind an explicit `commit` flag — and
+the pattern (`execution_history_repository` — behind an explicit `commit` flag on
+the run deletes in `execution_history/deletion.py` — and
 `database_backup_repository`, which drives raw DBAPI connections for
 export/import). Do not copy them into new code.
 
@@ -142,6 +143,15 @@ rolling back hands the service a poisoned session.
   `memory_maintenance_repository`), not as a default.
 - Return ORM models or plain data. Never Pydantic response schemas — that
   mapping is the service's and router's job.
+- A repository too big for one file becomes a package of concerns next to it
+  (`execution_history/`, `execution_trace/`, `database_backup/`,
+  `databricks_volume/`, `genie/`). The class stays in `<resource>_repository.py`,
+  because that is the path callers import and tests patch; it inherits method
+  families from mixins in the package (`ExecutionHistoryDeletion`,
+  `StoredBackups`, `FilesRestFallback`, ...) or calls its pure helpers. The
+  mixins work on the session the repository was given — they never open one.
+- `src.utils.sql_rowcount.rowcount(result)` reads a DELETE/UPDATE's row count
+  without `typing.cast("CursorResult[Any]", ...)`.
 
 ## Group isolation (required)
 

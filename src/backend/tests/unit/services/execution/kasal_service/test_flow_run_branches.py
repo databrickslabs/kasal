@@ -39,11 +39,11 @@ async def test_run_flow_execution_with_nodes_directly():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -71,11 +71,11 @@ async def test_run_flow_execution_with_group_context():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
         patch.object(user_ctx_mod.UserContext, "set_group_context", MagicMock()),
@@ -101,11 +101,11 @@ async def test_run_flow_execution_flow_service_error():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
         patch(
@@ -133,11 +133,11 @@ async def test_run_flow_execution_no_job_id_generates_one():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -187,11 +187,11 @@ async def test_run_flow_execution_with_flow_id_loads_from_repo():
     try:
         with (
             patch(
-                "src.services.execution.kasal_service.routed_scoped_session",
+                "src.services.execution.kasal_flow_runs.routed_scoped_session",
                 side_effect=get_session,
             ),
             patch(
-                "src.services.execution.kasal_service.KasalFlowService",
+                "src.services.execution.kasal_flow_runs.KasalFlowService",
                 return_value=mock_flow_svc,
             ),
         ):
@@ -220,7 +220,7 @@ async def test_run_flow_execution_with_flow_id_not_found():
 
     try:
         with patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_db_session,
         ):
             result = await svc.run_flow_execution(flow_id=flow_id, job_id="j5")
@@ -250,11 +250,11 @@ async def test_run_flow_execution_with_resume_params():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -279,11 +279,11 @@ async def test_run_flow_execution_unexpected_outer_exception():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
         patch(
@@ -311,11 +311,11 @@ async def test_get_flow_execution():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -337,11 +337,11 @@ async def test_get_flow_execution_error():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -364,11 +364,11 @@ async def test_get_flow_executions_by_flow():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):
@@ -392,11 +392,11 @@ async def test_get_flow_executions_by_flow_error():
 
     with (
         patch(
-            "src.services.execution.kasal_service.routed_scoped_session",
+            "src.services.execution.kasal_flow_runs.routed_scoped_session",
             return_value=mock_session,
         ),
         patch(
-            "src.services.execution.kasal_service.KasalFlowService",
+            "src.services.execution.kasal_flow_runs.KasalFlowService",
             return_value=mock_flow_svc,
         ),
     ):

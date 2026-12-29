@@ -31,7 +31,7 @@ def _isolated_intent_state(monkeypatch):
     monkeypatch.setattr(intent_cache, "get", AsyncMock(return_value=None))
     monkeypatch.setattr(intent_cache, "set", AsyncMock(return_value=None))
     with (
-        patch("src.services.chat.dispatcher._HAS_MLFLOW", False),
+        patch("src.services.chat.intent_model_calls._HAS_MLFLOW", False),
         patch(
             "src.services.otel_tracing.generation_scope.generation_step",
             return_value=nullcontext(),
@@ -43,7 +43,7 @@ def _isolated_intent_state(monkeypatch):
 async def _classify_with(content: str) -> dict:
     svc = _service()
     with patch(
-        "src.services.chat.dispatcher.LLMManager.completion",
+        "src.services.chat.intent_model_calls.LLMManager.completion",
         new_callable=AsyncMock,
         return_value=(content, None),
     ):

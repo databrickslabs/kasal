@@ -1,30 +1,14 @@
 import asyncio
 import logging
 import os
-from collections.abc import Sequence
 from contextlib import (
     asynccontextmanager,
     closing,
 )
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, AsyncIterator, Dict, Optional
 
-from fastapi import (
-    FastAPI,
-    Request,
-)
-from fastapi.middleware.cors import (
-    CORSMiddleware,
-)
-from fastapi.responses import (
-    JSONResponse,
-)
+from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import (
-    AsyncSession,
-    async_sessionmaker,
-)
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from src.utils.paths import BACKEND_ROOT
 
@@ -49,12 +33,11 @@ from src.api.mcp_jsonrpc_router import (  # noqa: E402 - import follows module i
 from src.config.settings import (  # noqa: E402 - import follows module initialization
     settings,
 )
-from src.core.exceptions import KasalError  # noqa: E402
+from src.core.exception_handlers import install_exception_handlers  # noqa: E402
 from src.core.logger import (  # noqa: E402 - import follows module initialization
     LoggerManager,
 )
-from src.core.rate_limit import RateLimitMiddleware  # noqa: E402
-from src.core.security_headers import SecurityHeadersMiddleware  # noqa: E402
+from src.core.middleware_stack import install_middleware  # noqa: E402
 from src.db.session import (  # noqa: E402 - import follows module initialization
     async_session_factory,
 )
@@ -68,10 +51,9 @@ from src.services.settings.auth_store import (  # noqa: E402 - import follows mo
     register_service_auth_store,
 )
 from src.utils.memory_paths import warn_if_local_memory_is_ephemeral  # noqa: E402
-from src.utils.request_identity import UntrustedIdentityHeadersMiddleware  # noqa: E402
-from src.utils.user_context import UserContextMiddleware  # noqa: E402
 
 if TYPE_CHECKING:
+    from src.lifespan.shutdown import Startup
     from src.services.triggers import TriggerQueueConsumerService
 
 # Auth store: every Databricks auth read in this process goes through it. Module
@@ -125,142 +107,6 @@ def _trigger_batch() -> int:
     from src.services.settings.engine_settings import setting
 
     return int(setting("event_triggers_batch"))
-
-
-async def _on_database_ready(system_logger: logging.Logger) -> None:
-    """Startup steps that need the database. Neither may stop the app starting."""
-    # Configuration → Engines settings for synchronous readers (Jev URL, run
-    # budgets, agent time limit). Never raises: defaults apply on failure.
-    from src.services.settings import engine_settings_loader
-
-    await engine_settings_loader.load()
-
-    system_logger.info("Cleaning up stale jobs from previous run...")
-    try:
-        cleaned_jobs = await ExecutionCleanupService.cleanup_stale_jobs_on_startup()
-        if cleaned_jobs > 0:
-            system_logger.info(f"Successfully cleaned up {cleaned_jobs} stale jobs")
-    except Exception as e:
-        system_logger.error(f"Error cleaning up stale jobs: {e}")
-
-
-async def _heal_activated_lakebase(
-    session_factory: async_sessionmaker[AsyncSession], system_logger: logging.Logger
-) -> None:
-    """Self-heal the ACTIVE Lakebase schema. Best-effort.
-
-    init_db() already ran the same pass, but against the local/default engine
-    BEFORE the hot-swap — so it never touched the Lakebase. Re-running it here
-    (create-missing-tables + add-missing-columns, all idempotent and
-    NON-DESTRUCTIVE) is the only path that heals a customer's PRE-EXISTING
-    Lakebase, e.g. adding powerbi_extraction without the destructive DROP SCHEMA
-    the migrate UI would do. "complete" is logged only when every step applied.
-    """
-    try:
-        from src.services.databricks.lakebase.schema_health import heal_schema
-
-        async with session_factory() as heal_session:
-            gaps = await heal_schema(await heal_session.connection())
-            await heal_session.commit()
-    except Exception as heal_err:
-        system_logger.warning(f"Lakebase schema self-heal skipped: {heal_err}")
-        return
-    if gaps:
-        system_logger.warning(
-            "Lakebase schema self-heal incomplete: %d step(s) did not apply "
-            "(see the ERROR above; /health/db lists them)",
-            len(gaps),
-        )
-    else:
-        system_logger.info("Lakebase schema self-heal complete")
-
-
-def _stop_broadcast_pollers(
-    system_logger: logging.Logger, *, trace: bool, execution: bool
-) -> list[Optional[asyncio.Task]]:
-    """Cancel the trace and execution broadcast pollers that were started; returns their
-    tasks, which ``_stop_runs`` awaits before the engines close."""
-    from src.services.execution.broadcast import execution_broadcast_service
-    from src.services.trace import trace_broadcast_service
-
-    cancelled: list[Optional[asyncio.Task]] = []
-    for started, name, service in (
-        (trace, "trace", trace_broadcast_service),
-        (execution, "execution", execution_broadcast_service),
-    ):
-        if not started:
-            continue
-        try:
-            cancelled.append(service.stop())
-            system_logger.info("%s broadcast service stopped.", name.title())
-        except Exception as e:  # noqa: BLE001 — shutdown goes on whatever a poller does
-            system_logger.error("Error stopping %s broadcast service: %s", name, e)
-    return cancelled
-
-
-async def _stop_runs(
-    system_logger: logging.Logger,
-    cancelled_pollers: Sequence[Optional[asyncio.Task]] = (),
-) -> None:
-    """Stop the crew and flow runs in flight, in the order their writes need.
-
-    1. ``begin_shutdown``: a run's log write that fails from now on is debug, not error.
-    2. The per-execution process executors terminate their children, and release
-       their multiprocessing queue semaphores so the resource_tracker does not
-       report leaked semaphore objects at interpreter shutdown.
-    3. ``drain_runs`` lets each run finish its own log write and final status
-       while the database is still open; those still running are cancelled. Then
-       the background work the runs started (recipe mining) finishes or is cancelled.
-    4. The queued-logs writer is stopped and the cancelled broadcast pollers are
-       awaited, so none of them still holds a connection when the engines close.
-    """
-    from src.services.execution.run_shutdown import (
-        begin_shutdown,
-        drain_runs,
-        settle_background,
-        stop_background_work,
-        stop_logs_writer,
-    )
-
-    begin_shutdown()
-    try:
-        from src.services.agent_builder.process_executor import process_crew_executor
-        from src.services.flow_builder.process_executor import process_flow_executor
-
-        process_crew_executor.shutdown(wait=True)
-        process_flow_executor.shutdown(wait=True)
-        system_logger.info("Process executors shut down successfully.")
-    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the executors do
-        system_logger.warning("Error during process executor shutdown: %s", e)
-    try:
-        cancelled = await drain_runs()
-        if cancelled:
-            system_logger.info("Cancelled %d run(s) at shutdown", cancelled)
-    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the runs do
-        system_logger.warning("Error draining runs at shutdown: %s", e)
-    # What the runs started as they ended (recipe mining), before the database closes.
-    await stop_background_work()
-    await stop_logs_writer()
-    await settle_background(cancelled_pollers)
-
-
-async def _release_shared_resources(system_logger: logging.Logger) -> None:
-    """Dispose the database engines, then close the shared aiohttp sessions (embeddings,
-    Vector Search), both on the loop that opened them. Left open, the sessions are reported
-    as "Unclosed client session" when the process exits."""
-    try:
-        from src.db.session import dispose_engines
-
-        await dispose_engines()
-        system_logger.info("Database engines disposed successfully.")
-    except Exception as e:
-        system_logger.warning(f"Error disposing database engines: {e}")
-    try:
-        from src.utils.aiohttp_session import close_shared_sessions
-
-        await close_shared_sessions()
-    except Exception as e:  # noqa: BLE001 — shutdown goes on whatever the sessions do
-        system_logger.warning("Error closing shared HTTP sessions: %s", e)
 
 
 async def _start_seeding(
@@ -330,19 +176,6 @@ def _sqlite_has_tables(db_path: str) -> bool:
     return False
 
 
-@dataclass
-class _Startup:
-    """What the lifespan started, so shutdown stops exactly that."""
-
-    installed_database: bool = False
-    db_initialized: bool = False
-    embedding_queue_started: bool = False
-    scheduler: Optional[SchedulerService] = None
-    hitl_timeout_started: bool = False
-    trace_broadcast_started: bool = False
-    execution_broadcast_started: bool = False
-
-
 def _start_logging() -> tuple[LoggerManager, logging.Logger]:
     """Initialize the centralized logging system; returns the manager and its system logger."""
     log_dir = os.environ.get("LOG_DIR")
@@ -365,49 +198,6 @@ def _start_logging() -> tuple[LoggerManager, logging.Logger]:
     # Inside Apps, local (DEFAULT) memory is lost on redeploy: say so once.
     warn_if_local_memory_is_ephemeral()
     return logger_manager, system_logger
-
-
-async def _initialize_database(system_logger: logging.Logger) -> bool:
-    """Create the file and the tables; returns whether this is an installed Lakebase.
-
-    A failure is fatal on an installed database, or inside Apps when
-    KASAL_REQUIRE_LAKEBASE_RESOURCE is "true"; elsewhere the app starts without it.
-    """
-    # Import needed for DB init
-    # pylint: disable=import-outside-toplevel
-    from src.db.session import init_db, set_main_event_loop
-    from src.models.all_models import Base
-
-    # Capture the main event loop for smart engine selection
-    set_main_event_loop()
-
-    # Initialize database first - this creates both the file and tables
-    system_logger.info("Initializing database during lifespan...")
-    from src.utils.databricks_app import LakebaseAppResource, is_databricks_app
-
-    installed_database = LakebaseAppResource.from_env() is not None
-    try:
-        await init_db(Base.metadata)
-        if installed_database:
-            from src.services.memory.config.lakebase_service import (
-                LakebaseMemoryService,
-            )
-
-            memory_setup = await LakebaseMemoryService().initialize_tables()
-            if not memory_setup.get("success"):
-                raise RuntimeError(
-                    memory_setup.get("message")
-                    or "Lakebase memory initialization failed"
-                )
-        system_logger.info("Database initialization complete")
-    except Exception as e:
-        system_logger.error(f"Database initialization failed: {str(e)}")
-        if installed_database or (
-            is_databricks_app()
-            and os.getenv("KASAL_REQUIRE_LAKEBASE_RESOURCE") == "true"
-        ):
-            raise
-    return installed_database
 
 
 def _uses_local_sqlite(installed_database: bool) -> bool:
@@ -625,7 +415,9 @@ async def _activate_configured_lakebase(system_logger: logging.Logger) -> None:
                 f"Activated Lakebase session factory (instance: {instance_name})"
             )
 
-            await _heal_activated_lakebase(lb_session_factory, system_logger)
+            from src.lifespan.database_startup import heal_activated_lakebase
+
+            await heal_activated_lakebase(lb_session_factory, system_logger)
     except Exception as e:
         system_logger.warning(f"Lakebase activation skipped: {e}")
 
@@ -695,7 +487,7 @@ def _start_trigger_consumer(app: FastAPI, system_logger: logging.Logger) -> None
         # weak refs to tasks, so a bare create_task here can be garbage-
         # collected and the queue silently stops draining. (The consumer
         # guards its own dispatch tasks the same way.) Cancelled at
-        # shutdown, in _stop_trigger_queue.
+        # shutdown, in stop_trigger_queue (src/lifespan/shutdown.py).
         app.state.trigger_queue_task = asyncio.create_task(
             _trigger_queue_loop(consumer, system_logger)
         )
@@ -726,7 +518,7 @@ async def _start_hitl_timeout(system_logger: logging.Logger) -> bool:
 
 async def _start_database_services(
     app: FastAPI,
-    state: _Startup,
+    state: "Startup",
     logger_manager: LoggerManager,
     system_logger: logging.Logger,
 ) -> None:
@@ -746,7 +538,7 @@ async def _start_database_services(
     state.hitl_timeout_started = await _start_hitl_timeout(system_logger)
 
 
-def _start_broadcasts(state: _Startup, system_logger: logging.Logger) -> None:
+def _start_broadcasts(state: "Startup", system_logger: logging.Logger) -> None:
     """Start the trace and execution broadcast services for real-time SSE updates.
 
     They poll the database for new traces and status changes and broadcast them
@@ -774,8 +566,11 @@ def _start_broadcasts(state: _Startup, system_logger: logging.Logger) -> None:
 
 async def _start_up(
     app: FastAPI, logger_manager: LoggerManager, system_logger: logging.Logger
-) -> _Startup:
-    state = _Startup(installed_database=await _initialize_database(system_logger))
+) -> "Startup":
+    from src.lifespan.database_startup import initialize_database, on_database_ready
+    from src.lifespan.shutdown import Startup
+
+    state = Startup(installed_database=await initialize_database(system_logger))
     if _uses_local_sqlite(state.installed_database):
         state.embedding_queue_started = _start_embedding_queue(system_logger)
 
@@ -783,7 +578,7 @@ async def _start_up(
         state.installed_database, system_logger
     )
     if state.db_initialized:
-        await _on_database_ready(system_logger)
+        await on_database_ready(system_logger)
 
     _start_sweeps(state.db_initialized, system_logger)
 
@@ -797,96 +592,6 @@ async def _start_up(
     return state
 
 
-async def _stop_trigger_queue(app: FastAPI, system_logger: logging.Logger) -> None:
-    """Stop the event-trigger consumer loop first: it must not claim new rows
-    while the executors are shutting down."""
-    _tq_task = getattr(app.state, "trigger_queue_task", None)
-    if _tq_task is not None:
-        _tq_task.cancel()
-        try:
-            await _tq_task
-        except asyncio.CancelledError:
-            pass  # the cancel above is what we asked for
-        except Exception:
-            system_logger.exception("Trigger queue task failed during shutdown")
-
-
-async def _clean_up_running_jobs(system_logger: logging.Logger) -> None:
-    system_logger.info("Application shutting down, cleaning up running jobs...")
-    try:
-        cleaned_jobs = await ExecutionCleanupService.cleanup_stale_jobs_on_startup()
-        if cleaned_jobs > 0:
-            system_logger.info(
-                f"Cleaned up {cleaned_jobs} running jobs during shutdown"
-            )
-    except Exception as e:
-        system_logger.error(f"Error cleaning up jobs during shutdown: {e}")
-
-
-async def _stop_services(state: _Startup, system_logger: logging.Logger) -> None:
-    """Stop the HITL timeout service, the embedding queue and the scheduler, if started."""
-    if state.hitl_timeout_started:
-        system_logger.info("Stopping HITL timeout service...")
-        try:
-            from src.services.hitl.timeout import stop_hitl_timeout_service
-
-            await stop_hitl_timeout_service()
-            system_logger.info("HITL timeout service stopped successfully.")
-        except Exception as e:
-            system_logger.error(f"Error stopping HITL timeout service: {e}")
-
-    if state.embedding_queue_started:
-        system_logger.info("Stopping embedding queue service...")
-        try:
-            from src.services.knowledge.embedding_queue import embedding_queue
-
-            # Flush any remaining items before stopping
-            await embedding_queue._flush_queue()
-            await embedding_queue.stop()
-            system_logger.info("Embedding queue service stopped successfully.")
-        except Exception as e:
-            system_logger.error(f"Error stopping embedding queue service: {e}")
-
-    if state.scheduler:
-        system_logger.info("Shutting down scheduler...")
-        try:
-            await state.scheduler.shutdown()
-            system_logger.info("Scheduler shut down successfully.")
-        except Exception as e:
-            system_logger.error(f"Error during scheduler shutdown: {e}")
-
-
-async def _shut_down(
-    state: _Startup, logger_manager: LoggerManager, system_logger: logging.Logger
-) -> None:
-    """Stop what startup started, in the order the writes need."""
-    # Clean up running jobs during shutdown
-    if state.db_initialized:
-        await _clean_up_running_jobs(system_logger)
-
-    # The broadcast pollers, if started; awaited before the engines close (_stop_runs).
-    cancelled_pollers = _stop_broadcast_pollers(
-        system_logger,
-        trace=state.trace_broadcast_started,
-        execution=state.execution_broadcast_started,
-    )
-    await _stop_services(state, system_logger)
-
-    # Stop the runs: children first, then their own writes, before the database closes.
-    await _stop_runs(system_logger, cancelled_pollers)
-
-    # Shutdown OTel App Telemetry provider (flush pending logs)
-    try:
-        logger_manager.shutdown_otel_app_telemetry()
-    except Exception as e:
-        system_logger.warning(f"Error during OTel App Telemetry shutdown: {e}")
-
-    # Dispose database engines before event loop shuts down to prevent asyncpg loop mismatch
-    await _release_shared_resources(system_logger)
-
-    system_logger.info("Application shutdown complete.")
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
@@ -894,15 +599,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     Handles startup and shutdown events for the application.
     """
+    from src.lifespan.shutdown import shut_down, stop_trigger_queue
+
     logger_manager, system_logger = _start_logging()
     state = await _start_up(app, logger_manager, system_logger)
     system_logger.info("Application startup complete")
 
     try:
         yield
-        await _stop_trigger_queue(app, system_logger)
+        await stop_trigger_queue(app, system_logger)
     finally:
-        await _shut_down(state, logger_manager, system_logger)
+        await shut_down(state, logger_manager, system_logger)
 
 
 # Initialize FastAPI app
@@ -918,186 +625,11 @@ app = FastAPI(
     openapi_url="/api-openapi.json" if settings.DOCS_ENABLED else None,
 )
 
-# Add CORS middleware using origins from settings
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# The middleware stack and its order (src/core/middleware_stack.py).
+install_middleware(app)
 
-
-# ---------------------------------------------------------------------------
-# Pure ASGI middleware (NOT BaseHTTPMiddleware) to avoid buffering
-# StreamingResponse bodies, which breaks SSE streams through HTTP/2 proxies.
-# See: https://github.com/encode/starlette/issues/1012
-# ---------------------------------------------------------------------------
-
-
-def _local_dev_auth_enabled() -> bool:
-    """Whether requests that carry no identity header run as the development user.
-
-    This used to be unconditional: any request that reached the backend without
-    the proxy's identity headers became ``dev@localhost`` — in production too,
-    if the backend was reachable past the proxy (audit F07). Now:
-
-    - inside Databricks Apps (``DATABRICKS_APP_NAME`` is set by the platform)
-      or with ``ENVIRONMENT=production`` it is OFF and cannot be turned on;
-      identity comes from the proxy only;
-    - elsewhere it is an explicit opt-in: ``LOCAL_DEV_AUTH=true``, which
-      ``run.sh`` sets for a local run. Absent, a request without an identity
-      header is unauthenticated (R2-07).
-    """
-    explicit = os.getenv("LOCAL_DEV_AUTH", "").strip().lower()
-    wanted = explicit in ("1", "true", "yes", "on")
-    from src.utils.databricks_app import is_production
-
-    production = is_production()
-    if production:
-        if wanted:
-            logger.error(
-                "[LOCAL_DEV_AUTH] LOCAL_DEV_AUTH is set in a production environment "
-                "and is ignored: identity comes from the platform proxy only"
-            )
-        return False
-    return wanted
-
-
-class LocalDevAuthMiddleware:
-    """Pure ASGI middleware to inject auth headers for local development.
-
-    When running locally (not in Databricks Apps), this adds default headers
-    so developers can use the app without OAuth/OBO authentication. Whether it
-    does anything at all is ``_local_dev_auth_enabled()``: an explicit opt-in
-    outside production, refused inside it.
-    """
-
-    def __init__(self, app: ASGIApp, enabled: Optional[bool] = None) -> None:
-        self.app = app
-        self.enabled = _local_dev_auth_enabled() if enabled is None else enabled
-        if self.enabled:
-            logger.warning(
-                "[LOCAL_DEV_AUTH] Development identity fallback is ACTIVE: a "
-                "request without an identity header runs as %s. Unset "
-                "LOCAL_DEV_AUTH to disable it.",
-                settings.LOCAL_DEV_USER_EMAIL,
-            )
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if self.enabled and scope["type"] == "http":
-            headers = dict(scope.get("headers", []))
-            if (
-                b"x-forwarded-email" not in headers
-                and b"x-auth-request-email" not in headers
-            ):
-                scope["headers"] = list(scope.get("headers", [])) + [
-                    (
-                        b"x-forwarded-email",
-                        settings.LOCAL_DEV_USER_EMAIL.encode(),
-                    )
-                ]
-                logger.debug(
-                    f"[LOCAL_DEV_AUTH] Injected fallback email header: {settings.LOCAL_DEV_USER_EMAIL}"
-                )
-        await self.app(scope, receive, send)
-
-
-# Middleware run order is OUTERMOST-first, and add_middleware registers the
-# LAST-added as the OUTERMOST (it runs first). UserContextMiddleware reads the
-# X-Forwarded-Email / X-Forwarded-Access-Token headers to set the request's
-# group + user context; LocalDevAuthMiddleware injects those headers for local
-# dev. So UserContextMiddleware must be registered BEFORE LocalDevAuthMiddleware
-# — that makes LocalDevAuth the OUTER middleware (runs first, injects the header)
-# and UserContext the inner one (runs next, reads it). Registering them the other
-# way around left the group context unset on local-dev requests, so group-scoped
-# auth (the API-Keys PAT lookup) silently found nothing and Lakebase / LLM calls
-# couldn't authenticate.
-app.add_middleware(UserContextMiddleware)
-
-
-# Add LAST of these two so it is OUTERMOST and runs BEFORE UserContextMiddleware.
-# Always registered; whether it injects anything is decided once, at
-# construction, by _local_dev_auth_enabled().
-app.add_middleware(LocalDevAuthMiddleware)
-
-# API rate limiting (pure-ASGI, SSE-safe). No-op if the `limits` package is
-# unavailable or RATE_LIMIT_ENABLED is false, so this never breaks a running
-# server that hasn't synced the dependency yet.
-app.add_middleware(RateLimitMiddleware)
-
-
-# Security headers (CSP, nosniff, X-Frame-Options, Referrer-Policy), recommended
-# by the Databricks AI Security team (Security advice for LLM usage in Databricks
-# Apps, Feb 2026). The policy and why each directive is there live in
-# src/core/security_headers.py; entrypoint.py sends the same set on the SPA page.
-app.add_middleware(SecurityHeadersMiddleware)
-
-# Added LAST so it is OUTERMOST: inside Databricks Apps it drops the
-# client-supplied X-Auth-Request-* headers before the rate limiter, the context
-# middleware or any dependency can read them (audit C1).
-app.add_middleware(UntrustedIdentityHeadersMiddleware)
-
-
-# ---------------------------------------------------------------------------
-# Global exception handlers
-# ---------------------------------------------------------------------------
-
-
-@app.exception_handler(KasalError)
-async def kasal_error_handler(request: Request, exc: KasalError) -> JSONResponse:
-    # A 4xx is the client's mistake answered as designed (a 404 for a gone
-    # run, a 422 for a bad reference): a WARNING, not an ERROR that pages.
-    level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
-    logger.log(level, "KasalError [%s]: %s", exc.status_code, exc.detail)
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"detail": exc.detail},
-        headers=exc.headers,
-    )
-
-
-@app.exception_handler(ValueError)
-async def value_error_handler(request: Request, exc: ValueError) -> JSONResponse:
-    logger.warning("ValueError: %s", exc)
-    return JSONResponse(status_code=400, content={"detail": str(exc)})
-
-
-try:
-    from pydantic import ValidationError as PydanticValidationError
-
-    @app.exception_handler(PydanticValidationError)
-    async def pydantic_validation_handler(
-        request: Request, exc: PydanticValidationError
-    ) -> JSONResponse:
-        logger.warning("ValidationError: %s", exc)
-        return JSONResponse(status_code=422, content={"detail": exc.errors()})
-
-except ImportError:
-    pass
-
-
-try:
-    from sqlalchemy.exc import IntegrityError as SAIntegrityError
-
-    @app.exception_handler(SAIntegrityError)
-    async def integrity_error_handler(
-        request: Request, exc: SAIntegrityError
-    ) -> JSONResponse:
-        logger.warning("IntegrityError: %s", exc)
-        return JSONResponse(
-            status_code=409, content={"detail": "Database integrity conflict"}
-        )
-
-except ImportError:
-    pass
-
-
-@app.exception_handler(Exception)
-async def generic_error_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.error("Unhandled exception: %s", exc, exc_info=True)
-    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
-
+# Global exception handlers (src/core/exception_handlers.py).
+install_exception_handlers(app)
 
 # Include the main API router
 app.include_router(api_router, prefix=settings.API_V1_STR)

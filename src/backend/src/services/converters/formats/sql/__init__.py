@@ -12,6 +12,7 @@ Architecture:
   - sql_context.py: Context tracking for filter chains
   - sql_expression_builder.py: Centralized SQL expression generation
   - sql_structures.py: SAP BW structure processor for time intelligence
+  - sql_queries.py: SQL query generation (mixin of the structure processor)
 
 Workflow:
 - **YAML → SQL**: YAML KPI → yaml_to_sql → SQL queries (for various dialects)

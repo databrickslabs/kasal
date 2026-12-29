@@ -79,5 +79,8 @@ def mock_mcp_session(tool_count=2):
 
 
 def mock_auth_context(token="spn-token", auth_method="service_principal"):
-    """Create a mock AuthContext for SPN/PAT tests."""
-    return SimpleNamespace(token=token, auth_method=auth_method)
+    """Create a mock AuthContext for SPN/PAT tests, issued for the workspace the
+    test servers live on (so the credential-host guard lets it through)."""
+    return SimpleNamespace(
+        token=token, auth_method=auth_method, workspace_url="https://example.com"
+    )

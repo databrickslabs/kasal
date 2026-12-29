@@ -247,7 +247,8 @@ class TestProcessStartingPoints:
                 "src.services.flow_builder.modules.task_adapter.TaskConfig"
             ) as mock_task_config,
             patch_build(
-                "src.services.flow_builder.modules.flow_processors", "task"
+                "src.services.flow_builder.modules.flow_processing.starting_points",
+                "task",
             ) as mock_crewai_task,
         ):
             mock_agent_obj = MagicMock()
@@ -325,7 +326,8 @@ class TestProcessStartingPoints:
                 "src.services.flow_builder.modules.task_adapter.TaskConfig"
             ) as mock_task_config,
             patch_build(
-                "src.services.flow_builder.modules.flow_processors", "task"
+                "src.services.flow_builder.modules.flow_processing.starting_points",
+                "task",
             ) as mock_crewai_task,
         ):
             mock_agent_obj = MagicMock()

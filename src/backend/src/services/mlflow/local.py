@@ -33,7 +33,7 @@ Three rules this deliberately keeps:
 """
 
 import re
-from typing import Optional
+from typing import Dict, Optional
 from urllib.parse import urlparse
 
 from src.core.logger import LoggerManager
@@ -291,3 +291,36 @@ def ensure_experiment(uri: str, name: str) -> str:
             experiment.experiment_id,
         )
     return str(experiment.experiment_id)
+
+
+def local_deeplink(
+    trace_id: Optional[str],
+    teamspace: Optional[str] = None,
+    uri: Optional[str] = None,
+) -> Dict[str, object]:
+    """Deep link into the local MLflow UI. Runs in a thread — it does I/O."""
+    if not uri:
+        return {
+            "url": None,
+            "experiment_id": "",
+            "trace_id": trace_id,
+            "workspace_url": None,
+            "workspace_id": None,
+            "message": (
+                "No MLflow backend is configured. Set a Databricks workspace, "
+                "or a local MLflow server in Configuration → MLflow."
+            ),
+        }
+
+    name = local_experiment_name(teamspace=teamspace)
+    exp_id = experiment_id(uri, name)
+    return {
+        "url": traces_url(uri, exp_id, trace_id),
+        "experiment_id": exp_id,
+        "trace_id": trace_id,
+        # Named workspace_* for response-shape compatibility with the
+        # Databricks branch: the frontend reads `url` and ignores the rest,
+        # and diverging the shape by backend would give it a reason not to.
+        "workspace_url": uri,
+        "workspace_id": None,
+    }

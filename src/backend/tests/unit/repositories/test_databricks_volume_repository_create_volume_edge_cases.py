@@ -16,7 +16,7 @@ Targets uncovered lines:
 - Lines 495-501: upload: volume check permission error (continue) vs fatal error
 - Lines 519-535: upload: scope error retry with PAT
 - Lines 587: download: scope error signal
-- Lines 594-624: download: _to_bytes helper paths
+- Lines 594-624: download: to_bytes helper paths
 - Lines 628: download: REST API fallback
 - Lines 639-661: download: scope error / network zone / not found paths
 - Lines 686-702: download: scope error retry PAT
@@ -611,7 +611,7 @@ class TestCreateVolumeInnerPaths:
 
 
 class TestDownloadInnerPaths:
-    """Tests for _to_bytes helper and download inner function error paths."""
+    """Tests for to_bytes helper and download inner function error paths."""
 
     @pytest.mark.asyncio
     @patch.object(DatabricksVolumeRepository, "_get_client_with_group_context")

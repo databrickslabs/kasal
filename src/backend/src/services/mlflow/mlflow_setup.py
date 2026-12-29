@@ -15,107 +15,47 @@ consistent MLflow tracing setup including:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
+import traceback
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Tuple,
+)
 
 from src.config.settings import settings
+from src.services.mlflow.session import trace_run_name
 from src.services.mlflow.trace_storage import log_trace_storage, select_experiment
+from src.services.mlflow.uc_trace_location import (
+    KASAL_TRACE_TABLE_PREFIX as KASAL_TRACE_TABLE_PREFIX,
+)
+from src.services.mlflow.uc_trace_location import (
+    KASAL_UC_EXPERIMENT_SUFFIX as KASAL_UC_EXPERIMENT_SUFFIX,
+)
+from src.services.mlflow.uc_trace_location import (
+    _build_uc_trace_location as _build_uc_trace_location,
+)
+from src.services.mlflow.uc_trace_location import (
+    candidate_experiment_names,
+    route_to_uc_experiment,
+)
+from src.services.mlflow.uc_trace_location import (
+    uc_experiment_name as uc_experiment_name,
+)
 from src.utils.databricks_app import DatabricksAppInstallation, is_databricks_app
 
+if TYPE_CHECKING:
+    from mlflow.entities.trace_location import UnityCatalog
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+
 logger = logging.getLogger(__name__)
-
-
-# Default prefix for the four UC OTel trace tables (<prefix>_otel_spans, etc.).
-KASAL_TRACE_TABLE_PREFIX = "kasal"
-
-# Suffix for the dedicated UC-only experiment. UC trace storage requires an
-# experiment that has NEVER contained a managed (non-UC) trace, so UC traces use
-# a separate experiment name that managed writers never touch. Both the crew
-# subprocess and the parent-process services (dispatcher + generation) derive the
-# UC experiment via this suffix so all their traces land together.
-KASAL_UC_EXPERIMENT_SUFFIX = "-uc"
-
-
-def uc_experiment_name(base: str) -> str:
-    """Return the dedicated UC experiment name for a configured base name.
-
-    Idempotent: an already-suffixed name is returned unchanged so repeated
-    derivation (parent + subprocess) cannot produce ``...-uc-uc``.
-    """
-    if base.endswith(KASAL_UC_EXPERIMENT_SUFFIX):
-        return base
-    return f"{base}{KASAL_UC_EXPERIMENT_SUFFIX}"
-
-
-def _build_uc_trace_location(
-    catalog: Optional[str],
-    schema: Optional[str],
-    warehouse_id: Optional[str],
-    log: Any,
-    *,
-    experiment_name: Optional[str] = None,
-) -> Any:
-    """Build a UnityCatalog trace location so MLflow stores trace spans in UC
-    Delta tables (in-network, via the SQL warehouse) instead of uploading a
-    traces.json blob to workspace object storage — which a serverless Databricks
-    App often cannot reach (``Connection refused`` to ``*.storage.cloud.databricks.com``).
-
-    Requires MLflow >= 3.11 and a configured catalog + schema + SQL warehouse id.
-    Returns ``None`` when any of those is missing (in which case the caller falls
-    back to the legacy experiment artifact storage). The warehouse id is REQUIRED:
-    MLflow runs the trace-table DDL through it, and passing a missing id into the
-    backend raises an opaque "bad argument type for built-in operation" instead of
-    a clear error.
-    """
-    hosted = is_databricks_app()
-    if hosted and not (catalog and schema and warehouse_id and experiment_name):
-        raise ValueError(
-            "Databricks Apps tracing requires its installed warehouse, UC namespace and scoped experiment"
-        )
-    if not (catalog and schema):
-        return None
-    # Guard against non-string values (e.g. a Pydantic BaseModel.schema *method*
-    # leaking through when the field is read by its alias instead of `db_schema`).
-    # Passing a non-str into MLflow surfaces only as "bad argument type for built-in
-    # operation"; fail clearly here instead.
-    if not (isinstance(catalog, str) and isinstance(schema, str)):
-        if hosted:
-            raise ValueError("Installed UC catalog and schema must be strings")
-        log.warning(
-            f"[MLflow] UC trace storage skipped: catalog/schema must be strings, got "
-            f"catalog={type(catalog).__name__}, schema={type(schema).__name__}"
-        )
-        return None
-    if not warehouse_id:
-        log.warning(
-            "[MLflow] UC trace storage skipped: no SQL warehouse id configured "
-            "(set warehouse_id in the Databricks config) — falling back to artifact storage"
-        )
-        return None
-    try:
-        from mlflow.entities.trace_location import UnityCatalog
-    except Exception:
-        if hosted:
-            raise
-        log.info(
-            "[MLflow] UnityCatalog trace location unavailable (needs MLflow >= 3.11) "
-            "— falling back to experiment artifact storage"
-        )
-        return None
-    return UnityCatalog(
-        catalog_name=catalog,
-        schema_name=schema,
-        table_prefix=(
-            "kasal_" + hashlib.sha256(experiment_name.encode()).hexdigest()[:24]
-            if hosted
-            and DatabricksAppInstallation.from_env().output_volume
-            and experiment_name
-            else KASAL_TRACE_TABLE_PREFIX
-        ),
-    )
 
 
 @dataclass
@@ -274,71 +214,41 @@ async def configure_mlflow_in_subprocess(
 ) -> MlflowSetupResult:
     """Configure MLflow tracing inside a subprocess (crew or flow).
 
-    This function encapsulates all MLflow setup previously done inline in the
-    crew executor (``agent_builder/process_executor.py``).  It is safe to call from
-    any subprocess — crew or flow — and returns a :class:`MlflowSetupResult`
-    describing what was configured.
-
-    The function is **fault-tolerant**: if any step fails, execution continues
-    and the caller can inspect ``result.error`` / ``result.tracing_ready``.
-
-    Args:
-        db_config: Databricks configuration object (from DatabricksService).
-            Must have ``mlflow_enabled`` attribute.
-        job_id: The job / execution ID for log correlation.
-        execution_id: The execution ID (often same as job_id).
-        group_id: Optional group ID for multi-tenant isolation.
-        group_context: Optional group context object for UserContext setup.
-        async_logger: Logger routed to the subprocess log file.
-
-    Returns:
-        MlflowSetupResult with setup outcome.
+    Safe to call from any subprocess, and **fault-tolerant**: a failing step
+    never raises; the caller inspects ``result.error`` / ``result.tracing_ready``.
+    Every step's failure handling lives here; the numbered step helpers only do
+    the work. ``db_config`` is the Databricks config row (legacy
+    ``mlflow_enabled`` fallback); ``group_context`` seeds UserContext;
+    ``async_logger`` is routed to the subprocess log file.
     """
     alog = async_logger or logging.getLogger("crew")
 
-    # -----------------------------------------------------------
+    # -------------------------------------------------------
     # 1. Check if MLflow is enabled for this workspace
-    # -----------------------------------------------------------
+    # -------------------------------------------------------
     # The flag moved off the Databricks config row onto its own table, because
     # reading it from there meant a workspace with no Databricks configuration
-    # could never enable MLflow at all. `db_config` is still accepted and still
-    # consulted as a FALLBACK: the old column is left populated by the migration,
-    # so a subprocess started against a database that has not been upgraded yet
-    # keeps working instead of silently losing tracing.
-    # EITHER source enabling it is enough, deliberately.
-    #
-    # The flag moved off the Databricks config row onto its own table, because
-    # reading it from there meant a workspace with no Databricks configuration
-    # could never enable MLflow at all. But a database that has not run the
-    # migration yet has no row in the new table — and treating "no row" as
-    # "disabled" would silently switch tracing OFF for every existing workspace
-    # the moment this code deployed. The old column is still populated (the
-    # migration copies rather than moves), so it stays authoritative until it
-    # says no.
+    # could never enable MLflow at all. `db_config` is still consulted as a
+    # FALLBACK — EITHER source enabling it is enough, deliberately: a database
+    # that has not run the migration yet has no row in the new table, and the
+    # old column is still populated (the migration copies rather than moves).
     try:
         legacy_enabled = bool(getattr(db_config, "mlflow_enabled", False))
     except Exception:  # noqa: BLE001
         legacy_enabled = False
 
-    # Only consult the database when the legacy flag has NOT already said yes.
-    # Since either source enabling it is sufficient, a True here makes the query
-    # redundant — and this runs on the subprocess spawn→kickoff critical path,
-    # where an avoidable round trip is exactly what PERF-036 was about. It also
-    # keeps the connection out of every caller that already knows the answer,
-    # which matters because opening an asyncpg session from a function invoked
-    # across many event loops is a known source of connection conflicts here.
+    # Only consult the database when the legacy flag has NOT already said yes:
+    # this runs on the subprocess spawn→kickoff critical path (PERF-036).
     enabled_for_workspace = legacy_enabled
     teamspace_name: Optional[str] = None
     if not legacy_enabled or is_databricks_app():
         try:
             from src.db.session import routed_scoped_session
-            from src.repositories.mlflow_repository import MLflowRepository
 
             async with routed_scoped_session() as session:
-                enabled_for_workspace = await MLflowRepository(
-                    session, default_enabled=is_databricks_app()
-                ).is_enabled(group_id=group_id)
-                teamspace_name = await _teamspace_name(session, group_id)
+                enabled_for_workspace, teamspace_name = await _workspace_settings(
+                    session, group_id
+                )
         except Exception as exc:  # noqa: BLE001 — tracing must never fail a run
             if is_databricks_app():
                 enabled_for_workspace = False
@@ -358,21 +268,9 @@ async def configure_mlflow_in_subprocess(
 
     alog.info(f"[SUBPROCESS] Configuring MLflow for execution {execution_id}")
 
-    # -------------------------------------------------------
-    # 1b. Local (OSS) MLflow — checked BEFORE the Databricks credential path.
-    #
-    # Everything below this point requires SPN/PAT credentials and then
-    # hardcodes set_tracking_uri("databricks"), so a developer machine with a
-    # local MLflow server got tracing_ready=False no matter what it had running.
-    # The launch-time tracking URI was preserved by main.py and then read by
-    # nothing.
-    #
-    # Ordered first because it is also the CHEAP path: no credential probing, no
-    # workspace round trip. And it fails soft — an unreachable server disables
-    # tracing for the run rather than raising, so a machine whose MLflow is not
-    # running behaves exactly as it does today instead of paying a connect
-    # timeout on every execution.
-    # -------------------------------------------------------
+    # 1b. Local (OSS) MLflow — checked BEFORE the Databricks credential path:
+    # it needs no credentials, and an unreachable server disables tracing for
+    # the run instead of raising (see _setup_local_mlflow).
     try:
         local_target = await _configured_local_target(group_id)
     except Exception as exc:  # noqa: BLE001 — never break a run over tracing
@@ -389,131 +287,37 @@ async def configure_mlflow_in_subprocess(
         )
 
     try:
-        # -------------------------------------------------------
         # 2. SPN credential check FIRST — before importing mlflow.
-        #
-        # ``import mlflow`` costs ~1.1s inside the subprocess critical path
-        # (spawn → kickoff). Environments without SPN credentials (all local
-        # dev, any app without injected client credentials) skip MLflow
-        # anyway, so check the cheap env vars before paying the import.
-        #
-        # MLflow auth: use SPN credentials (DATABRICKS_CLIENT_ID /
-        # DATABRICKS_CLIENT_SECRET / DATABRICKS_HOST) injected by the
-        # Databricks Apps platform.
-        #
-        # NOTE: Databricks Apps proxy redacts log lines containing words
-        # like SECRET/TOKEN/BEARER.  Use neutral wording in all logs.
-        # -------------------------------------------------------
-        host = os.environ.get("DATABRICKS_HOST", "")
-        client_id = os.environ.get("DATABRICKS_CLIENT_ID", "")
-        client_secret = os.environ.get("DATABRICKS_CLIENT_SECRET", "")
+        credentials = _spn_credentials(alog)
+        if credentials is None:
+            return _not_ready("SPN credentials required")
 
-        alog.info(
-            "[SUBPROCESS] MLflow auth env — host=%s, spn_id=%s, spn_cred=%s",
-            "yes" if host else "no",
-            "yes" if client_id else "no",
-            "yes" if client_secret else "no",
-        )
-
-        # SPN credentials are required — skip MLflow if absent
-        if not (host and client_id and client_secret):
-            alog.warning("[SUBPROCESS] SPN credentials required for MLflow — skipping")
-            return MlflowSetupResult(
-                enabled=True,
-                tracing_ready=False,
-                error="SPN credentials required",
-            )
-
-        # -------------------------------------------------------
         # 3. Import MLflow (graceful fallback if not installed)
-        # -------------------------------------------------------
         try:
             import mlflow
         except ImportError:
             alog.warning(
                 "[SUBPROCESS] MLflow package not installed; skipping configuration"
             )
-            return MlflowSetupResult(
-                enabled=True, tracing_ready=False, error="mlflow not installed"
-            )
+            return _not_ready("mlflow not installed")
 
-        # -------------------------------------------------------
-        # 4. Auth setup: SPN → PAT (NO OBO for MLflow)
-        # -------------------------------------------------------
+        # 4. Auth setup: SPN only (NO OBO for MLflow)
         from src.utils.user_context import UserContext
 
-        # Set UserContext with group_context in subprocess (contextvars are
-        # process-local). The crew subprocess also sets this independently
-        # (process_crew_executor), so skipping it via the early returns above
-        # is safe.
+        # contextvars are process-local. The crew subprocess also sets this
+        # (process_crew_executor), so skipping it via the early returns is safe.
         if group_context:
             try:
                 UserContext.set_group_context(group_context)
-                alog.info(
-                    f"[SUBPROCESS] Set UserContext with group_id: "
-                    f"{getattr(group_context, 'primary_group_id', None)}"
-                )
+                _log_group_context(group_context, alog)
             except Exception as ctx_err:
                 alog.warning(f"[SUBPROCESS] Could not set UserContext: {ctx_err}")
 
-        auth_method: Optional[str] = None
-
-        # Extract credential via SDK
         alog.info("[SUBPROCESS] Attempting SPN credential extraction")
         try:
-            from databricks.sdk import WorkspaceClient as _WC
-
-            alog.info("[SUBPROCESS] SDK imported OK")
-
-            from databricks.sdk.useragent import with_product
-
-            from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct
-
-            with_product(f"{KASAL_BASE}_{KasalProduct.MLFLOW}", VERSION)
-            # auth_type names the credentials passed: a PAT in the env, or a
-            # DATABRICKS_AUTH_TYPE inherited from the parent mid-window, can
-            # no longer redirect this client. Nothing is popped from the env.
-            w = _WC(
-                host=host,
-                client_id=client_id,
-                client_secret=client_secret,
-                auth_type="oauth-m2m",
-            )
-            headers = w.config.authenticate()
-
-            alog.info("[SUBPROCESS] authenticate() returned OK")
-            auth_header = headers.get("Authorization", "")
-            alog.info(
-                "[SUBPROCESS] auth header length=%d, prefix=%s",
-                len(auth_header),
-                auth_header[:7] if auth_header else "(empty)",
-            )
-            if auth_header.startswith("Bearer "):
-                # SPN credentials verified. Configure UNIFIED OAuth M2M auth — the
-                # recommended pattern for Databricks Apps — by KEEPING host +
-                # client_id + client_secret so the SDK mints and refreshes tokens
-                # itself. This is required for MLflow UC trace storage, which builds
-                # its own WorkspaceClient() for the SQL-warehouse DDL. We do NOT
-                # downgrade to a static PAT (not recommended for Apps in production).
-                workspace_url = host.rstrip("/")
-                if not workspace_url.startswith("http"):
-                    workspace_url = f"https://{workspace_url}"
-                # CLIENT_ID / CLIENT_SECRET are already in the env (the platform
-                # injected them; that is where they were read from above).
-                os.environ["DATABRICKS_HOST"] = workspace_url
-                os.environ["DATABRICKS_AUTH_TYPE"] = "oauth-m2m"
-                # Remove static token vars so oauth-m2m is the SINGLE auth method
-                # (the SDK errors with "more than one authorization method
-                # configured" if a token is also present).
-                for _k in ("DATABRICKS_TOKEN", "DATABRICKS_API_KEY"):
-                    os.environ.pop(_k, None)
-                auth_method = "service_principal"
-                alog.info(
-                    "[SUBPROCESS] MLflow configured with SPN OAuth M2M (unified auth)"
-                )
-            else:
-                alog.warning("[SUBPROCESS] Unexpected auth header format")
+            auth_method = _authenticate_with_spn(credentials, alog)
         except Exception as spn_err:
+            auth_method = None
             alog.warning(
                 "[SUBPROCESS] SPN extraction failed: %s: %s",
                 type(spn_err).__name__,
@@ -524,471 +328,88 @@ async def configure_mlflow_in_subprocess(
             alog.warning(
                 "[SUBPROCESS] SPN credential extraction failed — MLflow cannot be configured"
             )
-            return MlflowSetupResult(
-                enabled=True,
-                tracing_ready=False,
-                error="SPN credential extraction failed",
-            )
+            return _not_ready("SPN credential extraction failed")
 
         alog.info("[SUBPROCESS] MLflow configured with %s authentication", auth_method)
 
-        # -------------------------------------------------------
-        # 4. Tracking URI
-        # -------------------------------------------------------
+        # 4b. Tracking URI
         mlflow.set_tracking_uri("databricks")
 
-        # -------------------------------------------------------
         # 5. Experiment name + UC trace storage resolution
-        # -------------------------------------------------------
-        # Per-teamspace by default, matching the local backend. One global
-        # experiment collecting every teamspace's traces makes the one you want
-        # unfindable on a shared workspace, which is the whole reason the local
-        # backend names them this way — the two backends should not disagree
-        # about what an experiment is called.
-        #
-        # NOTE this supersedes rather than renames: runs already traced to
-        # /Shared/kasal-crew-execution-traces stay there, and new ones land in
-        # the per-teamspace experiment. Nothing is lost, but history splits.
-        # Configure the experiment name (Configuration -> MLflow) to keep
-        # everything in one place.
-        experiment_name = f"/Shared/{_local_slug(teamspace_name)}"
-        uc_catalog = None
-        uc_schema = None
-        warehouse_id = None
+        target = _TraceTarget(f"/Shared/{_local_slug(teamspace_name)}")
         try:
-            from src.db.session import routed_scoped_session
-            from src.services.databricks.workspace.service import DatabricksService
-
-            # Not DatabricksConfigProvider here: this block ALSO reads
-            # MLflowRepository off the same session, and both must see the same
-            # transaction. The provider is for the standalone config read.
-            async with routed_scoped_session() as session:
-                databricks_service = DatabricksService(
-                    session=session,
-                    group_id=group_id,
-                )
-                # Resolve the experiment name from mlflowconfig.experiment_name
-                # (the field Configuration.tsx saves) via the SAME primitives
-                # MLflowService.configured_crew_traces_experiment uses — read
-                # directly here rather than importing MLflowService, which pulls a
-                # heavy `import mlflow` into this subprocess path (tests mock
-                # sys.modules['mlflow'], which then breaks the import). Reading the
-                # legacy databricksconfig.mlflow_experiment_name here is what
-                # produced a SECOND experiment (kasal-crew-execution-traces-uc)
-                # disagreeing with the configured per-teamspace name.
-                from src.repositories.mlflow_repository import MLflowRepository
-                from src.services.mlflow import local as _local_ns
-
-                configured = await MLflowRepository(session).get_experiment_name(
-                    group_id=group_id
-                )
-                if teamspace_name is None:
-                    teamspace_name = await _teamspace_name(session, group_id)
-                experiment_name = "/Shared/" + _local_ns.local_experiment_name(
-                    configured, teamspace_name
-                )
-                alog.info(
-                    f"[SUBPROCESS] Using MLflow experiment from config: {experiment_name}"
-                )
-                if (
-                    is_databricks_app()
-                    and DatabricksAppInstallation.from_env().output_volume
-                ):
-                    experiment_name = (
-                        DatabricksAppInstallation.from_env().experiment_name(
-                            group_id or ""
-                        )
-                    )
-                fresh_config = await databricks_service.get_databricks_config()
-                if fresh_config:
-                    # Reuse the workspace's configured catalog/schema/warehouse for
-                    # in-network UC trace storage (MLflow >= 3.11).
-                    # NOTE: the schema field is `db_schema` (Pydantic aliases it to
-                    # "schema"); `getattr(config, "schema")` returns BaseModel.schema
-                    # (a method), which MLflow then rejects with the opaque
-                    # "bad argument type for built-in operation".
-                    uc_catalog = getattr(fresh_config, "catalog", None)
-                    uc_schema = getattr(fresh_config, "db_schema", None)
-                    warehouse_id = getattr(fresh_config, "warehouse_id", None)
+            await _resolve_trace_target(target, group_id, teamspace_name, alog)
         except Exception as config_err:
             alog.info(
                 f"[SUBPROCESS] Could not fetch MLflow config: "
-                f"{config_err}, using default experiment: {experiment_name}"
+                f"{config_err}, using default experiment: {target.experiment_name}"
             )
-
-        # UC trace storage needs the SQL warehouse id in the environment BEFORE
-        # set_experiment creates/binds the trace tables.
-        if warehouse_id:
-            os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = str(warehouse_id)
-
-        alog.info(
-            f"[SUBPROCESS] MLflow trace storage config — catalog={uc_catalog!r}, "
-            f"schema={uc_schema!r}, warehouse_id={warehouse_id!r}"
-        )
-        trace_location = _build_uc_trace_location(
-            uc_catalog,
-            uc_schema,
-            warehouse_id,
-            alog,
-            **({"experiment_name": experiment_name} if is_databricks_app() else {}),
-        )
-
-        # When UC trace storage is active, spans are written to the
-        # `<prefix>_otel_*` Delta tables by MLflow's DatabricksUCTableSpanExporter
-        # via `MlflowClient.log_spans()` — a direct trace-server/SQL-warehouse
-        # write, NOT the Databricks Apps localhost OTLP sidecar. So we still
-        # neutralize the OTel-SDK default OTLP traces export (we never want the
-        # localhost sidecar path -> the platform `otel_*` tables); MLflow's UC
-        # processor is installed independently of OTEL_TRACES_EXPORTER, so this
-        # does not suppress the UC write. The UC exporter is fed by native
-        # autolog (enabled below) flowing through MLflow's own tracer; the
-        # imperative KasalMLflowSpanExporter writes to the managed artifact store
-        # (unreachable blob) and CANNOT populate UC, so it is NOT added to the
-        # OTel pipeline in this mode (see process_*_executor.py).
+        trace_location = _uc_trace_location_for(target, alog)
         uc_trace_active = trace_location is not None
+        experiment_name = target.experiment_name
         if uc_trace_active:
-            os.environ["OTEL_TRACES_EXPORTER"] = "none"
-            for _otlp_k in (
-                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-            ):
-                os.environ.pop(_otlp_k, None)
-            alog.info(
-                "[SUBPROCESS] UC trace storage selected; OTLP traces export "
-                "disabled (no localhost sidecar)"
-            )
-            # UC trace storage requires an experiment that has NEVER contained a
-            # managed (non-UC) trace: MLflow permanently rejects binding a UC
-            # Trace Destination to an experiment that "already contains traces"
-            # (BAD_REQUEST). The dispatcher runs in the PARENT process where the
-            # DB config is unavailable, so its trace_location is None and it
-            # writes a *managed* trace to the base experiment first — poisoning
-            # it for UC forever. Route UC crew traces to a dedicated, UC-only
-            # experiment that no managed writer (dispatcher / legacy fallback)
-            # ever touches, so the destination always binds and the
-            # `<prefix>_otel_*` Delta tables actually receive spans.
-            experiment_name = uc_experiment_name(experiment_name)
-            alog.info(
-                f"[SUBPROCESS] UC trace storage uses dedicated experiment: {experiment_name}"
-            )
+            experiment_name = route_to_uc_experiment(experiment_name, alog)
 
-        def _set_experiment(name: str) -> Any:
-            """Keep an existing UC destination; defaults only provision new ones."""
-            if trace_location is not None:
-                exp = select_experiment(mlflow, name, trace_location)
-                log_trace_storage(alog, "SUBPROCESS", exp)
-                return exp
-            return mlflow.set_experiment(name)
-
-        experiment: Any = None
+        # 5b. Bind the first candidate experiment MLflow accepts
+        experiment: Optional[_BoundExperiment] = None
         experiment_id = None
-        # Candidate experiment names. For UC trace storage we self-heal: if the
-        # dedicated UC experiment somehow got poisoned by a managed trace, fall
-        # forward to suffixed siblings rather than silently dropping back to a
-        # managed experiment (the old `/Shared/crew-traces` fallback produced
-        # searchable-but-not-UC traces and hid this bug). Legacy mode keeps the
-        # original managed fallback.
-        if uc_trace_active:
-            candidate_names = [
-                experiment_name,
-                f"{experiment_name}-2",
-                f"{experiment_name}-3",
-            ]
-        else:
-            candidate_names = [experiment_name, "/Shared/crew-traces"]
-
-        if is_databricks_app():
-            # Never fall back to a shared experiment or an untracked sibling.
-            candidate_names = [experiment_name]
-        for _name in candidate_names:
+        for _name in candidate_experiment_names(experiment_name, uc_trace_active):
             try:
-                experiment = await asyncio.to_thread(_set_experiment, _name)
+                experiment = await asyncio.to_thread(
+                    _set_experiment, _name, trace_location, alog
+                )
                 experiment_id = experiment.experiment_id
                 alog.info(
                     f"[SUBPROCESS] MLflow experiment set: {_name} (ID: {experiment_id})"
                 )
                 break
             except Exception as exp_error:
-                import traceback as _tb
-
                 experiment = None
                 alog.warning(
                     f"[SUBPROCESS] Could not set experiment {_name}: {exp_error}\n"
-                    f"{_tb.format_exc()}"
+                    f"{traceback.format_exc()}"
                 )
         if experiment is None:
             alog.warning("[SUBPROCESS] Could not set any MLflow experiment")
 
-        # -------------------------------------------------------
         # 6. Tracing destination
-        # -------------------------------------------------------
         try:
-            from mlflow.tracing.destination import Databricks as _MlflowDbxDest
-
-            if experiment is None:
-                alog.info(
-                    "[SUBPROCESS] MLflow tracing destination not set (no experiment)"
-                )
-            elif uc_trace_active:
-                # Do NOT pin the destination to Databricks(experiment_id). That
-                # resolves to an MlflowExperimentLocation, which makes MLflow's
-                # provider._get_span_processors SKIP UC auto-resolution and route
-                # spans to managed (artifact) storage instead of the UC Delta
-                # tables. Leaving the destination unset lets MLflow resolve the
-                # active experiment's UnityCatalog trace_location and install
-                # DatabricksUCTableSpanProcessor -> `<prefix>_otel_*` tables.
-                alog.info(
-                    "[SUBPROCESS] UC trace storage: destination auto-resolves to the "
-                    f"experiment's UnityCatalog location (experiment {experiment.experiment_id}); "
-                    "Databricks experiment-id destination intentionally NOT set"
-                )
-            else:
-                mlflow.tracing.set_destination(
-                    _MlflowDbxDest(experiment_id=str(experiment.experiment_id))  # type: ignore[arg-type]  # stub gap
-                )
-                alog.info(
-                    f"[SUBPROCESS] MLflow tracing destination set to experiment {experiment.experiment_id}"
-                )
+            _set_tracing_destination(experiment, uc_trace_active, alog)
         except Exception as e:
             alog.info(f"[SUBPROCESS] Could not set MLflow tracing destination: {e}")
 
-        # -------------------------------------------------------
-        # 7. Enable tracing
-        # -------------------------------------------------------
-        mlflow_tracing_ready = False
+        # 7. Enable tracing (an app run must have its private destination)
         if is_databricks_app():
-            if experiment is None or trace_location is None:
-                raise RuntimeError(
-                    "Could not provision the private MLflow trace destination"
-                )
-            from src.services.mlflow.trace_context import bind_destination
-
-            bind_destination(
-                getattr(experiment, "trace_location", None) or trace_location
-            )
+            _bind_app_destination(experiment, trace_location)
+        mlflow_tracing_ready = False
         try:
             mlflow.tracing.enable()
             mlflow_tracing_ready = True
-            is_enabled_fn = getattr(
-                getattr(mlflow, "tracing", None), "is_enabled", None
-            )
-            if callable(is_enabled_fn):
-                alog.info(
-                    f"[SUBPROCESS] MLflow tracing enabled (is_enabled={is_enabled_fn()})"
-                )
-            else:
-                alog.info("[SUBPROCESS] MLflow tracing enabled")
+            _log_tracing_enabled(alog)
         except Exception as exc:
             logger.debug("Could not read MLflow tracing state: %s", exc)
 
-        # -------------------------------------------------------
         # 8. Autologs via mlflow_integration.py
-        # -------------------------------------------------------
-        # Native MLflow autolog (crewai + litellm) is what produces the spans
-        # that flow through MLflow's own tracer. With UC trace storage active
-        # those spans are written to the `<prefix>_otel_*` Delta tables by
-        # DatabricksUCTableSpanExporter (log_spans -> warehouse, no localhost
-        # sidecar). The inline start_root_trace wrapper (execute_with_mlflow_trace,
-        # gated on otel_exporter_active=False) adds the named root span; autolog
-        # nests the agent/LLM child spans under it. In both UC and legacy modes
-        # we enable the same autologs — the difference is only the destination
-        # (UC tables vs managed experiment).
         try:
-            from src.services.mlflow.integration import (
-                enable_autologs as _enable_autologs,
-            )
-
-            _enable_autologs(
-                global_autolog=True,
-                global_log_traces=True,
-                crewai_autolog=True,
-                litellm_spans_only=True,
-            )
-            if uc_trace_active:
-                alog.info(
-                    "[SUBPROCESS] Native MLflow autolog enabled — spans route to UC "
-                    "Delta tables via DatabricksUCTableSpanExporter"
-                )
-            else:
-                alog.info("[SUBPROCESS] Autologs configured via tracing service")
+            _enable_run_autologs(uc_trace_active, alog)
         except Exception as autolog_err:
             alog.warning(
                 f"[SUBPROCESS] Could not enable MLflow autologs: {autolog_err}"
             )
 
-        # -------------------------------------------------------
-        # 9. Async logging
-        # -------------------------------------------------------
-        # This setting controls metrics/params logging, not trace delivery.
-        # Trace queues have their own lifecycle and are explicitly flushed by
-        # post_execution_mlflow_cleanup before the subprocess exits.
+        # 9. Metrics/params logging synchronous (trace queues are flushed by
+        # post_execution_mlflow_cleanup before the subprocess exits)
         try:
-            mlflow.config.enable_async_logging(False)
-            alog.info(
-                "[SUBPROCESS] MLflow metrics async logging disabled; trace queues "
-                "are flushed before subprocess exit"
-            )
+            _disable_async_logging(alog)
         except Exception as async_log_err:
             alog.info(
                 f"[SUBPROCESS] MLflow async logging config not available: {async_log_err}"
             )
+        _log_mlflow_state_summary(experiment, alog)
 
-        # Log MLflow state summary
-        alog.info(f"[SUBPROCESS] MLflow tracking URI: {mlflow.get_tracking_uri()}")
-        alog.info(
-            f"[SUBPROCESS] DATABRICKS_HOST: {os.environ.get('DATABRICKS_HOST', '<unset>')}"
-        )
-        if experiment is not None:
-            alog.info(f"[SUBPROCESS] MLflow experiment ID: {experiment.experiment_id}")
-
-        # -------------------------------------------------------
         # 10. LiteLLM tracked_completion monkey-patch
-        # -------------------------------------------------------
         try:
-            from functools import wraps
-
-            import litellm
-
-            original_completion = litellm.completion
-
-            @wraps(original_completion)
-            def tracked_completion(*args: Any, **kwargs: Any) -> Any:
-                import time as _llm_time
-
-                model = kwargs.get("model", "unknown")
-                llm_start_time = _llm_time.time()
-                alog.info(f"[SUBPROCESS] LiteLLM call START - Model: {model}")
-
-                # Log last active trace id before call
-                try:
-                    import mlflow as _ml_pre
-
-                    get_last = getattr(
-                        getattr(_ml_pre, "tracing", None),
-                        "get_last_active_trace_id",
-                        None,
-                    )
-                    if callable(get_last):
-                        alog.info(
-                            f"[SUBPROCESS] - Last active trace id (pre-call): {get_last()}"
-                        )
-                except Exception as exc:
-                    logger.debug("Could not read pre-call trace id: %s", exc)
-
-                # Execute with manual nested span as fallback
-                result = None
-                try:
-                    try:
-                        import mlflow as _ml
-
-                        span_name = f"litellm.completion:{model}"
-                        with _ml.start_span(name=span_name) as _span:
-                            try:
-                                _span.set_attribute("model", model)
-                                _span.set_attribute("mlflow_span_fallback", True)
-                            except Exception as exc:
-                                logger.debug("Could not set span attr: %s", exc)
-                            result = original_completion(*args, **kwargs)
-                    except Exception as _span_err:
-                        if (
-                            "mlflow" in str(_span_err).lower()
-                            or "span" in str(_span_err).lower()
-                        ):
-                            alog.warning(
-                                f"[SUBPROCESS] Fallback MLflow span failed: {_span_err}"
-                            )
-                            result = original_completion(*args, **kwargs)
-                        else:
-                            raise
-                except Exception as _llm_err:
-                    llm_duration = _llm_time.time() - llm_start_time
-                    alog.error(
-                        f"[SUBPROCESS] LiteLLM call FAILED - Model: {model}, "
-                        f"Duration: {llm_duration:.2f}s, Error: {str(_llm_err)[:500]}"
-                    )
-                    raise
-
-                llm_duration = _llm_time.time() - llm_start_time
-
-                # Log last active trace id after call
-                try:
-                    import mlflow as _ml_post
-
-                    get_last = getattr(
-                        getattr(_ml_post, "tracing", None),
-                        "get_last_active_trace_id",
-                        None,
-                    )
-                    if callable(get_last):
-                        alog.info(
-                            f"[SUBPROCESS] - Last active trace id (post-call): {get_last()}"
-                        )
-                except Exception as exc:
-                    logger.debug("Could not read post-call trace id: %s", exc)
-
-                # Log response details
-                try:
-                    if result is None:
-                        alog.error(
-                            f"[SUBPROCESS] LLM Response is None - Model: {model}, "
-                            f"Duration: {llm_duration:.2f}s"
-                        )
-                    else:
-                        choices = getattr(result, "choices", None)
-                        if choices is None:
-                            alog.error(
-                                f"[SUBPROCESS] LLM Response has no 'choices' - Model: {model}, "
-                                f"Duration: {llm_duration:.2f}s, Type: {type(result)}"
-                            )
-                        elif len(choices) == 0:
-                            alog.error(
-                                f"[SUBPROCESS] LLM Response 'choices' is empty - Model: {model}, "
-                                f"Duration: {llm_duration:.2f}s"
-                            )
-                        else:
-                            first_choice = choices[0]
-                            message = getattr(first_choice, "message", None)
-                            if message is None:
-                                alog.error(
-                                    f"[SUBPROCESS] LLM Response choice has no 'message' - "
-                                    f"Model: {model}, Duration: {llm_duration:.2f}s"
-                                )
-                            else:
-                                content = getattr(message, "content", None)
-                                if content is None or content == "":
-                                    alog.error(
-                                        f"[SUBPROCESS] LLM Response content is None/empty - "
-                                        f"Model: {model}, Duration: {llm_duration:.2f}s"
-                                    )
-                                    reasoning = getattr(
-                                        message, "reasoning_content", None
-                                    )
-                                    if reasoning:
-                                        alog.info(
-                                            f"[SUBPROCESS] LLM has reasoning_content: "
-                                            f"{str(reasoning)[:200]}..."
-                                        )
-                                else:
-                                    alog.info(
-                                        f"[SUBPROCESS] LLM Response OK - Model: {model}, "
-                                        f"Content length: {len(content)}, "
-                                        f"Duration: {llm_duration:.2f}s"
-                                    )
-                except Exception as log_err:
-                    alog.warning(
-                        f"[SUBPROCESS] Could not log response details: {log_err}"
-                    )
-
-                alog.info(
-                    f"[SUBPROCESS] LiteLLM call COMPLETED - Model: {model}, "
-                    f"Duration: {llm_duration:.2f}s"
-                )
-                return result
-
-            litellm.completion = tracked_completion
-            alog.info(
-                "[SUBPROCESS] LiteLLM call tracking enabled (with fallback MLflow span)"
-            )
+            _install_litellm_call_tracking(alog)
         except Exception as tracking_error:
             alog.warning(
                 f"[SUBPROCESS] Could not set up LiteLLM tracking: {tracking_error}"
@@ -1007,11 +428,525 @@ async def configure_mlflow_in_subprocess(
 
     except Exception as mlflow_error:
         alog.error(f"[SUBPROCESS] MLflow configuration failed: {mlflow_error}")
-        return MlflowSetupResult(
-            enabled=True,
-            tracing_ready=False,
-            error=str(mlflow_error),
+        return _not_ready(str(mlflow_error))
+
+
+def _not_ready(error: str) -> MlflowSetupResult:
+    """MLflow is enabled but tracing could not be set up, for ``error``."""
+    return MlflowSetupResult(enabled=True, tracing_ready=False, error=error)
+
+
+async def _workspace_settings(
+    session: AsyncSession, group_id: Optional[str]
+) -> Tuple[bool, Optional[str]]:
+    """Step 1: the workspace's MLflow enable flag and teamspace name, on one session."""
+    from src.repositories.mlflow_repository import MLflowRepository
+
+    enabled = await MLflowRepository(
+        session, default_enabled=is_databricks_app()
+    ).is_enabled(group_id=group_id)
+    return enabled, await _teamspace_name(session, group_id)
+
+
+def _log_group_context(group_context: object, alog: logging.Logger) -> None:
+    """Step 4: log the group the subprocess UserContext now carries."""
+    alog.info(
+        f"[SUBPROCESS] Set UserContext with group_id: "
+        f"{getattr(group_context, 'primary_group_id', None)}"
+    )
+
+
+def _disable_async_logging(alog: logging.Logger) -> None:
+    """Step 9: metrics/params logging synchronous (not trace delivery)."""
+    import mlflow
+
+    mlflow.config.enable_async_logging(False)
+    alog.info(
+        "[SUBPROCESS] MLflow metrics async logging disabled; trace queues "
+        "are flushed before subprocess exit"
+    )
+
+
+class _SpnCredentials(NamedTuple):
+    """The app service principal the platform injected into this process."""
+
+    host: str
+    client_id: str
+    client_secret: str
+
+
+@dataclass
+class _TraceTarget:
+    """The experiment traces go to, and the UC namespace that may store them.
+
+    Filled in place by :func:`_resolve_trace_target`, so a read that fails
+    halfway keeps what it had already resolved.
+    """
+
+    experiment_name: str
+    uc_catalog: Optional[str] = None
+    uc_schema: Optional[str] = None
+    warehouse_id: Optional[str] = None
+
+
+class _BoundExperiment(Protocol):
+    """The MLflow experiment a run's traces were bound to."""
+
+    @property
+    def experiment_id(self) -> str: ...
+
+
+def _spn_credentials(alog: logging.Logger) -> Optional[_SpnCredentials]:
+    """Step 2: the SPN credentials from the environment, or None (MLflow skipped).
+
+    ``import mlflow`` costs ~1.1s inside the subprocess critical path
+    (spawn → kickoff). Environments without SPN credentials (all local
+    dev, any app without injected client credentials) skip MLflow
+    anyway, so check the cheap env vars before paying the import.
+
+    MLflow auth: use SPN credentials (DATABRICKS_CLIENT_ID /
+    DATABRICKS_CLIENT_SECRET / DATABRICKS_HOST) injected by the
+    Databricks Apps platform.
+
+    NOTE: Databricks Apps proxy redacts log lines containing words
+    like SECRET/TOKEN/BEARER.  Use neutral wording in all logs.
+    """
+    host = os.environ.get("DATABRICKS_HOST", "")
+    client_id = os.environ.get("DATABRICKS_CLIENT_ID", "")
+    client_secret = os.environ.get("DATABRICKS_CLIENT_SECRET", "")
+
+    alog.info(
+        "[SUBPROCESS] MLflow auth env — host=%s, spn_id=%s, spn_cred=%s",
+        "yes" if host else "no",
+        "yes" if client_id else "no",
+        "yes" if client_secret else "no",
+    )
+
+    # SPN credentials are required — skip MLflow if absent
+    if not (host and client_id and client_secret):
+        alog.warning("[SUBPROCESS] SPN credentials required for MLflow — skipping")
+        return None
+    return _SpnCredentials(host, client_id, client_secret)
+
+
+def _authenticate_with_spn(
+    credentials: _SpnCredentials, alog: logging.Logger
+) -> Optional[str]:
+    """Step 4: verify the SPN credentials and keep them as the process's single auth.
+
+    Returns ``"service_principal"``, or None when the SDK hands back an
+    unexpected auth header. Failures propagate to the caller.
+    """
+    host, client_id, client_secret = credentials
+    from databricks.sdk import WorkspaceClient as _WC
+
+    alog.info("[SUBPROCESS] SDK imported OK")
+
+    from databricks.sdk.useragent import with_product
+
+    from src.utils.telemetry import KASAL_BASE, VERSION, KasalProduct
+
+    with_product(f"{KASAL_BASE}_{KasalProduct.MLFLOW}", VERSION)
+    # auth_type names the credentials passed: a PAT in the env, or a
+    # DATABRICKS_AUTH_TYPE inherited from the parent mid-window, can
+    # no longer redirect this client. Nothing is popped from the env.
+    w = _WC(
+        host=host,
+        client_id=client_id,
+        client_secret=client_secret,
+        auth_type="oauth-m2m",
+    )
+    headers = w.config.authenticate()
+
+    alog.info("[SUBPROCESS] authenticate() returned OK")
+    auth_header = headers.get("Authorization", "")
+    alog.info(
+        "[SUBPROCESS] auth header length=%d, prefix=%s",
+        len(auth_header),
+        auth_header[:7] if auth_header else "(empty)",
+    )
+    if not auth_header.startswith("Bearer "):
+        alog.warning("[SUBPROCESS] Unexpected auth header format")
+        return None
+    _keep_unified_oauth_env(host)
+    alog.info("[SUBPROCESS] MLflow configured with SPN OAuth M2M (unified auth)")
+    return "service_principal"
+
+
+def _keep_unified_oauth_env(host: str) -> None:
+    """Configure UNIFIED OAuth M2M auth for the rest of the process.
+
+    SPN credentials verified. Configure UNIFIED OAuth M2M auth — the
+    recommended pattern for Databricks Apps — by KEEPING host +
+    client_id + client_secret so the SDK mints and refreshes tokens
+    itself. This is required for MLflow UC trace storage, which builds
+    its own WorkspaceClient() for the SQL-warehouse DDL. We do NOT
+    downgrade to a static PAT (not recommended for Apps in production).
+    """
+    workspace_url = host.rstrip("/")
+    if not workspace_url.startswith("http"):
+        workspace_url = f"https://{workspace_url}"
+    # CLIENT_ID / CLIENT_SECRET are already in the env (the platform
+    # injected them; that is where they were read from above).
+    os.environ["DATABRICKS_HOST"] = workspace_url
+    os.environ["DATABRICKS_AUTH_TYPE"] = "oauth-m2m"
+    # Remove static token vars so oauth-m2m is the SINGLE auth method
+    # (the SDK errors with "more than one authorization method
+    # configured" if a token is also present).
+    for _k in ("DATABRICKS_TOKEN", "DATABRICKS_API_KEY"):
+        os.environ.pop(_k, None)
+
+
+async def _resolve_trace_target(
+    target: _TraceTarget,
+    group_id: Optional[str],
+    teamspace_name: Optional[str],
+    alog: logging.Logger,
+) -> None:
+    """Step 5: fill ``target`` with the experiment name and UC catalog/schema/warehouse.
+
+    Per-teamspace by default, matching the local backend. One global
+    experiment collecting every teamspace's traces makes the one you want
+    unfindable on a shared workspace, which is the whole reason the local
+    backend names them this way — the two backends should not disagree
+    about what an experiment is called.
+
+    NOTE this supersedes rather than renames: runs already traced to
+    /Shared/kasal-crew-execution-traces stay there, and new ones land in
+    the per-teamspace experiment. Nothing is lost, but history splits.
+    Configure the experiment name (Configuration -> MLflow) to keep
+    everything in one place.
+    """
+    from src.db.session import routed_scoped_session
+    from src.services.databricks.workspace.service import DatabricksService
+
+    # Not DatabricksConfigProvider here: this block ALSO reads
+    # MLflowRepository off the same session, and both must see the same
+    # transaction. The provider is for the standalone config read.
+    async with routed_scoped_session() as session:
+        databricks_service = DatabricksService(
+            session=session,
+            group_id=group_id,
         )
+        # Resolve the experiment name from mlflowconfig.experiment_name
+        # (the field Configuration.tsx saves) via the SAME primitives
+        # MLflowService.configured_crew_traces_experiment uses — read
+        # directly here rather than importing MLflowService, which pulls a
+        # heavy `import mlflow` into this subprocess path (tests mock
+        # sys.modules['mlflow'], which then breaks the import). Reading the
+        # legacy databricksconfig.mlflow_experiment_name here is what
+        # produced a SECOND experiment (kasal-crew-execution-traces-uc)
+        # disagreeing with the configured per-teamspace name.
+        from src.repositories.mlflow_repository import MLflowRepository
+        from src.services.mlflow import local as _local_ns
+
+        configured = await MLflowRepository(session).get_experiment_name(
+            group_id=group_id
+        )
+        if teamspace_name is None:
+            teamspace_name = await _teamspace_name(session, group_id)
+        target.experiment_name = "/Shared/" + _local_ns.local_experiment_name(
+            configured, teamspace_name
+        )
+        alog.info(
+            f"[SUBPROCESS] Using MLflow experiment from config: {target.experiment_name}"
+        )
+        if is_databricks_app() and DatabricksAppInstallation.from_env().output_volume:
+            target.experiment_name = (
+                DatabricksAppInstallation.from_env().experiment_name(group_id or "")
+            )
+        fresh_config = await databricks_service.get_databricks_config()
+        if fresh_config:
+            # Reuse the workspace's configured catalog/schema/warehouse for
+            # in-network UC trace storage (MLflow >= 3.11).
+            # NOTE: the schema field is `db_schema` (Pydantic aliases it to
+            # "schema"); `getattr(config, "schema")` returns BaseModel.schema
+            # (a method), which MLflow then rejects with the opaque
+            # "bad argument type for built-in operation".
+            target.uc_catalog = getattr(fresh_config, "catalog", None)
+            target.uc_schema = getattr(fresh_config, "db_schema", None)
+            target.warehouse_id = getattr(fresh_config, "warehouse_id", None)
+
+
+def _uc_trace_location_for(
+    target: _TraceTarget, alog: logging.Logger
+) -> Optional["UnityCatalog"]:
+    """The UC trace location for this run, or None for the managed store."""
+    # UC trace storage needs the SQL warehouse id in the environment BEFORE
+    # set_experiment creates/binds the trace tables.
+    if target.warehouse_id:
+        os.environ["MLFLOW_TRACING_SQL_WAREHOUSE_ID"] = str(target.warehouse_id)
+
+    alog.info(
+        f"[SUBPROCESS] MLflow trace storage config — catalog={target.uc_catalog!r}, "
+        f"schema={target.uc_schema!r}, warehouse_id={target.warehouse_id!r}"
+    )
+    return _build_uc_trace_location(
+        target.uc_catalog,
+        target.uc_schema,
+        target.warehouse_id,
+        alog,
+        **({"experiment_name": target.experiment_name} if is_databricks_app() else {}),
+    )
+
+
+def _set_experiment(
+    name: str, trace_location: Optional["UnityCatalog"], alog: logging.Logger
+) -> _BoundExperiment:
+    """Step 5b: bind ``name``. Keep an existing UC destination; defaults only
+    provision new ones."""
+    import mlflow
+
+    if trace_location is not None:
+        exp: _BoundExperiment = select_experiment(mlflow, name, trace_location)
+        log_trace_storage(alog, "SUBPROCESS", exp)
+        return exp
+    return mlflow.set_experiment(name)
+
+
+def _set_tracing_destination(
+    experiment: Optional[_BoundExperiment],
+    uc_trace_active: bool,
+    alog: logging.Logger,
+) -> None:
+    """Step 6: the tracing destination (left to UC auto-resolution when active)."""
+    import mlflow
+    from mlflow.tracing.destination import Databricks as _MlflowDbxDest
+
+    if experiment is None:
+        alog.info("[SUBPROCESS] MLflow tracing destination not set (no experiment)")
+    elif uc_trace_active:
+        # Do NOT pin the destination to Databricks(experiment_id). That
+        # resolves to an MlflowExperimentLocation, which makes MLflow's
+        # provider._get_span_processors SKIP UC auto-resolution and route
+        # spans to managed (artifact) storage instead of the UC Delta
+        # tables. Leaving the destination unset lets MLflow resolve the
+        # active experiment's UnityCatalog trace_location and install
+        # DatabricksUCTableSpanProcessor -> `<prefix>_otel_*` tables.
+        alog.info(
+            "[SUBPROCESS] UC trace storage: destination auto-resolves to the "
+            f"experiment's UnityCatalog location (experiment {experiment.experiment_id}); "
+            "Databricks experiment-id destination intentionally NOT set"
+        )
+    else:
+        mlflow.tracing.set_destination(
+            _MlflowDbxDest(experiment_id=str(experiment.experiment_id))  # type: ignore[arg-type]  # stub gap
+        )
+        alog.info(
+            f"[SUBPROCESS] MLflow tracing destination set to experiment {experiment.experiment_id}"
+        )
+
+
+def _bind_app_destination(
+    experiment: Optional[_BoundExperiment],
+    trace_location: Optional["UnityCatalog"],
+) -> None:
+    """Step 7: bind an app run's private trace destination, or refuse to trace."""
+    if experiment is None or trace_location is None:
+        raise RuntimeError("Could not provision the private MLflow trace destination")
+    from src.services.mlflow.trace_context import bind_destination
+
+    bind_destination(getattr(experiment, "trace_location", None) or trace_location)
+
+
+def _log_tracing_enabled(alog: logging.Logger) -> None:
+    """Step 7: log that tracing is on, with MLflow's own view when it has one."""
+    import mlflow
+
+    is_enabled_fn = getattr(getattr(mlflow, "tracing", None), "is_enabled", None)
+    if callable(is_enabled_fn):
+        alog.info(f"[SUBPROCESS] MLflow tracing enabled (is_enabled={is_enabled_fn()})")
+    else:
+        alog.info("[SUBPROCESS] MLflow tracing enabled")
+
+
+def _enable_run_autologs(uc_trace_active: bool, alog: logging.Logger) -> None:
+    """Step 8: autologs via mlflow_integration.py.
+
+    Native MLflow autolog (crewai + litellm) is what produces the spans
+    that flow through MLflow's own tracer. With UC trace storage active
+    those spans are written to the `<prefix>_otel_*` Delta tables by
+    DatabricksUCTableSpanExporter (log_spans -> warehouse, no localhost
+    sidecar). The inline start_root_trace wrapper (execute_with_mlflow_trace,
+    gated on otel_exporter_active=False) adds the named root span; autolog
+    nests the agent/LLM child spans under it. In both UC and legacy modes
+    we enable the same autologs — the difference is only the destination
+    (UC tables vs managed experiment).
+    """
+    from src.services.mlflow.integration import enable_autologs as _enable_autologs
+
+    _enable_autologs(
+        global_autolog=True,
+        global_log_traces=True,
+        crewai_autolog=True,
+        litellm_spans_only=True,
+    )
+    if uc_trace_active:
+        alog.info(
+            "[SUBPROCESS] Native MLflow autolog enabled — spans route to UC "
+            "Delta tables via DatabricksUCTableSpanExporter"
+        )
+    else:
+        alog.info("[SUBPROCESS] Autologs configured via tracing service")
+
+
+def _log_mlflow_state_summary(
+    experiment: Optional[_BoundExperiment], alog: logging.Logger
+) -> None:
+    """Step 9: log the tracking URI, host and experiment the run ended up with."""
+    import mlflow
+
+    alog.info(f"[SUBPROCESS] MLflow tracking URI: {mlflow.get_tracking_uri()}")
+    alog.info(
+        f"[SUBPROCESS] DATABRICKS_HOST: {os.environ.get('DATABRICKS_HOST', '<unset>')}"
+    )
+    if experiment is not None:
+        alog.info(f"[SUBPROCESS] MLflow experiment ID: {experiment.experiment_id}")
+
+
+def _install_litellm_call_tracking(alog: logging.Logger) -> None:
+    """Step 10: wrap ``litellm.completion`` to log every call and its response.
+
+    Each call runs inside a fallback MLflow span; the wrapper never changes
+    what the call returns or raises.
+    """
+    from functools import wraps
+
+    import litellm
+
+    original_completion = litellm.completion
+
+    @wraps(original_completion)
+    def tracked_completion(*args: Any, **kwargs: Any) -> Any:
+        import time as _llm_time
+
+        model = kwargs.get("model", "unknown")
+        llm_start_time = _llm_time.time()
+        alog.info(f"[SUBPROCESS] LiteLLM call START - Model: {model}")
+
+        # Log last active trace id before call
+        try:
+            _log_last_active_trace_id(alog, "pre-call")
+        except Exception as exc:
+            logger.debug("Could not read pre-call trace id: %s", exc)
+
+        # Execute with manual nested span as fallback
+        result = None
+        try:
+            try:
+                import mlflow as _ml
+
+                span_name = f"litellm.completion:{model}"
+                with _ml.start_span(name=span_name) as _span:
+                    try:
+                        _span.set_attribute("model", model)
+                        _span.set_attribute("mlflow_span_fallback", True)
+                    except Exception as exc:
+                        logger.debug("Could not set span attr: %s", exc)
+                    result = original_completion(*args, **kwargs)
+            except Exception as _span_err:
+                if (
+                    "mlflow" in str(_span_err).lower()
+                    or "span" in str(_span_err).lower()
+                ):
+                    alog.warning(
+                        f"[SUBPROCESS] Fallback MLflow span failed: {_span_err}"
+                    )
+                    result = original_completion(*args, **kwargs)
+                else:
+                    raise
+        except Exception as _llm_err:
+            llm_duration = _llm_time.time() - llm_start_time
+            alog.error(
+                f"[SUBPROCESS] LiteLLM call FAILED - Model: {model}, "
+                f"Duration: {llm_duration:.2f}s, Error: {str(_llm_err)[:500]}"
+            )
+            raise
+
+        llm_duration = _llm_time.time() - llm_start_time
+
+        # Log last active trace id after call
+        try:
+            _log_last_active_trace_id(alog, "post-call")
+        except Exception as exc:
+            logger.debug("Could not read post-call trace id: %s", exc)
+
+        # Log response details
+        try:
+            _log_llm_response(result, model, llm_duration, alog)
+        except Exception as log_err:
+            alog.warning(f"[SUBPROCESS] Could not log response details: {log_err}")
+
+        alog.info(
+            f"[SUBPROCESS] LiteLLM call COMPLETED - Model: {model}, "
+            f"Duration: {llm_duration:.2f}s"
+        )
+        return result
+
+    litellm.completion = tracked_completion
+    alog.info("[SUBPROCESS] LiteLLM call tracking enabled (with fallback MLflow span)")
+
+
+def _log_last_active_trace_id(alog: logging.Logger, phase: str) -> None:
+    """Log MLflow's last active trace id around an LLM call (``phase``)."""
+    import mlflow as _ml_trace
+
+    get_last = getattr(
+        getattr(_ml_trace, "tracing", None),
+        "get_last_active_trace_id",
+        None,
+    )
+    if callable(get_last):
+        alog.info(f"[SUBPROCESS] - Last active trace id ({phase}): {get_last()}")
+
+
+def _log_llm_response(
+    result: object, model: object, llm_duration: float, alog: logging.Logger
+) -> None:
+    """Log whether an LLM response carries content, and why not when it does not."""
+    if result is None:
+        alog.error(
+            f"[SUBPROCESS] LLM Response is None - Model: {model}, "
+            f"Duration: {llm_duration:.2f}s"
+        )
+        return
+    choices = getattr(result, "choices", None)
+    if choices is None:
+        alog.error(
+            f"[SUBPROCESS] LLM Response has no 'choices' - Model: {model}, "
+            f"Duration: {llm_duration:.2f}s, Type: {type(result)}"
+        )
+        return
+    if len(choices) == 0:
+        alog.error(
+            f"[SUBPROCESS] LLM Response 'choices' is empty - Model: {model}, "
+            f"Duration: {llm_duration:.2f}s"
+        )
+        return
+    message = getattr(choices[0], "message", None)
+    if message is None:
+        alog.error(
+            f"[SUBPROCESS] LLM Response choice has no 'message' - "
+            f"Model: {model}, Duration: {llm_duration:.2f}s"
+        )
+        return
+    content = getattr(message, "content", None)
+    if content is None or content == "":
+        alog.error(
+            f"[SUBPROCESS] LLM Response content is None/empty - "
+            f"Model: {model}, Duration: {llm_duration:.2f}s"
+        )
+        reasoning = getattr(message, "reasoning_content", None)
+        if reasoning:
+            alog.info(
+                f"[SUBPROCESS] LLM has reasoning_content: " f"{str(reasoning)[:200]}..."
+            )
+        return
+    alog.info(
+        f"[SUBPROCESS] LLM Response OK - Model: {model}, "
+        f"Content length: {len(content)}, "
+        f"Duration: {llm_duration:.2f}s"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1156,7 +1091,7 @@ def set_trace_attributes(
         config: Execution configuration dict with keys like ``run_name``,
             ``version``, ``process``, ``agents``, ``tasks``, ``model_name``.
         async_logger: Logger routed to the subprocess log file.
-        run_name: Pre-resolved run name (from ``_derive_trace_run_name``) so
+        run_name: Pre-resolved run name (from ``session.trace_run_name``) so
             ``execution.name`` matches the root span name; falls back to the
             same derivation when not supplied.
     """
@@ -1164,7 +1099,7 @@ def set_trace_attributes(
     if span is None or not hasattr(span, "set_attribute"):
         return
     try:
-        span.set_attribute("execution.name", run_name or _derive_trace_run_name(config))
+        span.set_attribute("execution.name", run_name or trace_run_name(config))
         span.set_attribute("execution.version", config.get("version", "1.0"))
         span.set_attribute(
             "execution.process_type", config.get("process", "sequential")
@@ -1224,38 +1159,6 @@ def extract_trace_outputs(
 # ---------------------------------------------------------------------------
 
 
-def _derive_trace_run_name(
-    config: dict,
-    inputs: Optional[dict] = None,
-    execution_id: Optional[str] = None,
-) -> str:
-    """Resolve a human-meaningful run name for the MLflow root span.
-
-    Mirrors the ``execution_name`` precedence in crew_preparation.py so the
-    trace root span matches the run name shown elsewhere, and falls back to the
-    execution id so the span is never an opaque ``"Unnamed"`` when any
-    identifier is available. ``run_name`` is frequently nested under
-    ``inputs`` rather than at the top level, which is why the previous
-    ``config.get("run_name")`` alone produced ``crew_kickoff:Unnamed``.
-    """
-    config_inputs = cast(
-        dict, config.get("inputs") if isinstance(config.get("inputs"), dict) else {}
-    )
-    arg_inputs = inputs if isinstance(inputs, dict) else {}
-    for candidate in (
-        config.get("run_name"),
-        arg_inputs.get("run_name"),
-        config_inputs.get("run_name"),
-        config.get("crew_name"),
-        config.get("name"),
-        config.get("execution_id"),
-        execution_id,
-    ):
-        if candidate and str(candidate).strip():
-            return str(candidate).strip()
-    return "Unnamed"
-
-
 def execute_with_mlflow_trace(
     kickoff_fn: Callable[[], Any],
     mlflow_result: Optional[MlflowSetupResult],
@@ -1306,7 +1209,7 @@ def execute_with_mlflow_trace(
         )
         return kickoff_fn()
 
-    run_name = _derive_trace_run_name(crew_config, inputs, execution_id)
+    run_name = trace_run_name(crew_config, inputs, execution_id)
     trace_name = f"crew_kickoff:{run_name}"
     trace_inputs = {**(inputs or {}), "run_name": run_name}
 
@@ -1380,7 +1283,7 @@ async def execute_with_mlflow_trace_async(
         )
         return await kickoff_coro_fn(**kickoff_kwargs)
 
-    run_name = _derive_trace_run_name(flow_config, inputs, execution_id)
+    run_name = trace_run_name(flow_config, inputs, execution_id)
     trace_name = f"{trace_label}:{run_name}"
     trace_inputs = {**(inputs or {}), "run_name": run_name}
 

@@ -8,28 +8,6 @@ import pytest
 from .support import make_factory
 
 
-class TestSyncLoadAvailableTools:
-
-    def test_sync_load_in_non_async_context(self):
-        """_sync_load_available_tools runs in no event loop context."""
-        f = make_factory()
-        with patch.object(f, "_load_available_tools_async", new_callable=AsyncMock):
-            # Should not raise even if not in async context
-            f._sync_load_available_tools()
-
-    def test_sync_load_handles_exception(self):
-        """_sync_load_available_tools handles failures without raising."""
-        f = make_factory()
-        with patch.object(
-            f,
-            "_load_available_tools_async",
-            new_callable=AsyncMock,
-            side_effect=Exception("fail"),
-        ):
-            # Should not propagate
-            f._sync_load_available_tools()
-
-
 class TestGetApiKeySync:
 
     def test_get_api_key_not_in_event_loop(self):
@@ -249,46 +227,3 @@ class TestGetApiKeyAsyncNotFound:
         assert result == "router-key"
         smart.assert_awaited_once()
         local_only.assert_not_awaited()
-
-
-class TestSyncLoadWithApiKeysPreloading:
-
-    def test_sync_load_never_writes_keys_into_the_environment(self):
-        """Keys are passed to each tool explicitly; the shared env is untouched."""
-        mock_svc = MagicMock()
-        f = make_factory(api_keys_service=mock_svc)
-        names = ("SERPER_API_KEY", "PERPLEXITY_API_KEY", "OPENAI_API_KEY")
-        clean = {k: v for k, v in os.environ.items() if k not in names}
-
-        with patch.dict(os.environ, clean, clear=True):
-            with (
-                patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")),
-                patch.object(f, "_load_available_tools_async", new_callable=AsyncMock),
-                patch.object(
-                    f,
-                    "_get_api_key_async",
-                    new_callable=AsyncMock,
-                    return_value="found-key",
-                ) as get_key,
-            ):
-                f._sync_load_available_tools()
-            assert not any(n in os.environ for n in names)
-        get_key.assert_not_awaited()
-
-    def test_sync_load_handles_key_loading_exception(self):
-        """_sync_load_available_tools handles exception during key loading."""
-        mock_svc = MagicMock()
-        f = make_factory(api_keys_service=mock_svc)
-
-        with (
-            patch("asyncio.get_running_loop", side_effect=RuntimeError("no loop")),
-            patch.object(f, "_load_available_tools_async", new_callable=AsyncMock),
-            patch.object(
-                f,
-                "_get_api_key_async",
-                new_callable=AsyncMock,
-                side_effect=Exception("key error"),
-            ),
-        ):
-            # Should not raise
-            f._sync_load_available_tools()

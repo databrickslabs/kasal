@@ -11,48 +11,38 @@ from typing import Annotated, Any, AsyncIterator, Dict, Optional
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from src.core.exceptions import BadRequestError, ForbiddenError, KasalError
+from src.api.database_backup_router import (
+    DatabaseManagementServiceDep,
+)
+from src.api.database_backup_router import export_database as export_database
+from src.api.database_backup_router import (
+    get_database_management_service as get_database_management_service,
+)
+from src.api.database_backup_router import import_database as import_database
+from src.api.database_backup_router import list_backups as list_backups
+from src.api.database_backup_router import router as backup_router
+from src.core.exceptions import BadRequestError, KasalError
 from src.core.logger import LoggerManager
 from src.dependencies.admin_auth import require_system_admin
 from src.dependencies.providers import GroupContextDep, LocalSessionDep, SessionDep
-from src.schemas.database_management import (
-    DatabaseInfoResponse,
-    ExportRequest,
-    ExportResponse,
-    ImportRequest,
-    ImportResponse,
-    ListBackupsRequest,
-    ListBackupsResponse,
-)
+from src.schemas.database_management import DatabaseInfoResponse
 from src.schemas.lakebase_preflight import LakebasePreflightReport
 from src.services.databricks.lakebase.installation_guard import (
     MIGRATION_REFUSED,
     migration_instance,
     refuse_when_installation_managed,
 )
-from src.services.databricks.lakebase.management import DatabaseManagementService
 from src.services.databricks.lakebase.service import LakebaseService
 
 router = APIRouter(prefix="/database-management", tags=["database-management"])
+# Backups (export, import, list) live in their own module; same prefix and tags.
+router.include_router(backup_router)
 logger = LoggerManager.get_instance().api
 
 # SECURITY: route-level guard for destructive / app-wide infrastructure
 # operations. These endpoints control all tenants' data and the global database
 # backend, so they require a SYSTEM administrator (not merely a workspace admin).
 _SYSTEM_ADMIN_ONLY = [Depends(require_system_admin)]
-
-
-def get_database_management_service(
-    session: SessionDep, group_context: GroupContextDep
-) -> DatabaseManagementService:
-    """
-    Dependency factory for DatabaseManagementService.
-    Extracts user token from GroupContext for OBO authentication.
-    """
-    # Use token from GroupContext which properly extracts X-Forwarded-Access-Token
-    user_token = group_context.access_token if group_context else None
-    # Service will create its own repository internally
-    return DatabaseManagementService(session=session, user_token=user_token)
 
 
 def get_lakebase_service(
@@ -73,173 +63,8 @@ def get_lakebase_service(
     )
 
 
-# Type aliases for service dependencies
-DatabaseManagementServiceDep = Annotated[
-    DatabaseManagementService, Depends(get_database_management_service)
-]
+# Type alias for the Lakebase service dependency
 LakebaseServiceDep = Annotated[LakebaseService, Depends(get_lakebase_service)]
-
-
-@router.post("/export", response_model=ExportResponse)
-async def export_database(
-    request: ExportRequest,
-    service: DatabaseManagementServiceDep,
-    group_context: GroupContextDep,
-) -> ExportResponse:
-    """
-    Export database to a Databricks volume.
-    SECURITY: Only system admins can export the entire database.
-
-    Args:
-        request: Export request with catalog, schema, and volume name
-        service: Database management service (injected)
-        group_context: Group context for permissions
-
-    Returns:
-        Export result with Databricks URL for the backup
-    """
-    # SECURITY: Only system admins can export the entire database
-    # Workspace admins should NOT be able to export all tenants' data
-    is_system_admin = (
-        hasattr(group_context, "current_user")
-        and group_context.current_user
-        and getattr(group_context.current_user, "is_system_admin", False)
-    )
-
-    if not is_system_admin:
-        raise ForbiddenError(
-            "Only system administrators can export the database. This operation exports data from all workspaces."
-        )
-
-    # CRITICAL: Set UserContext so PAT lookup can find group_id
-    # The auth chain needs UserContext.get_group_context() to return the group_id
-    from src.utils.user_context import UserContext
-
-    UserContext.set_group_context(group_context)
-    logger.info(
-        f"[EXPORT] Set UserContext with group_id: {group_context.primary_group_id if group_context else None}"
-    )
-
-    # Log authentication context with detailed debugging
-    logger.info(
-        f"[EXPORT DEBUG] Database export request - catalog: {request.catalog}, schema: {request.schema_name}, volume: {request.volume_name}"
-    )
-    logger.info(
-        f"[EXPORT DEBUG] User token available: {bool(service.user_token)}, SPN configured: {bool(os.getenv('DATABRICKS_CLIENT_ID'))}"
-    )
-
-    if not service.user_token:
-        logger.warning(
-            "[EXPORT DEBUG] No user token available - will use fallback authentication"
-        )
-
-    # Use the injected service
-    result = await service.export_to_volume(
-        catalog=request.catalog,
-        schema=request.schema_name,
-        volume_name=request.volume_name,
-        export_format=request.export_format,
-    )
-
-    if not result["success"]:
-        raise KasalError(result.get("error", "Export failed"))
-
-    return ExportResponse(**result)
-
-
-@router.post("/import", response_model=ImportResponse)
-async def import_database(
-    request: ImportRequest,
-    service: DatabaseManagementServiceDep,
-    group_context: GroupContextDep,
-) -> ImportResponse:
-    """
-    Import database from a Databricks volume.
-    SECURITY: Only system admins can import and overwrite the entire database.
-
-    Args:
-        request: Import request with catalog, schema, volume name, and backup filename
-        service: Database management service (injected)
-        group_context: Group context for permissions
-
-    Returns:
-        Import result with database statistics
-    """
-    # SECURITY: Only system admins can import the entire database
-    # Workspace admins should NOT be able to overwrite all tenants' data
-    is_system_admin = (
-        hasattr(group_context, "current_user")
-        and group_context.current_user
-        and getattr(group_context.current_user, "is_system_admin", False)
-    )
-
-    if not is_system_admin:
-        raise ForbiddenError(
-            "Only system administrators can import database backups. This operation replaces data from all workspaces."
-        )
-
-    # CRITICAL: Set UserContext so PAT lookup can find group_id
-    # The auth chain needs UserContext.get_group_context() to return the group_id
-    from src.utils.user_context import UserContext
-
-    UserContext.set_group_context(group_context)
-    logger.info(
-        f"[IMPORT] Set UserContext with group_id: {group_context.primary_group_id if group_context else None}"
-    )
-
-    # Use the injected service
-    result = await service.import_from_volume(
-        catalog=request.catalog,
-        schema=request.schema_name,
-        volume_name=request.volume_name,
-        backup_filename=request.backup_filename,
-    )
-
-    if not result["success"]:
-        raise KasalError(result.get("error", "Import failed"))
-
-    return ImportResponse(**result)
-
-
-@router.post("/list-backups", response_model=ListBackupsResponse)
-async def list_backups(
-    request: ListBackupsRequest,
-    service: DatabaseManagementServiceDep,
-    group_context: GroupContextDep,
-) -> ListBackupsResponse:
-    """
-    List all database backups in a Databricks volume.
-    SECURITY: Only system admins can list database backups.
-
-    Args:
-        request: Request with catalog, schema, and volume name
-        service: Database management service (injected)
-        group_context: Group context for permissions
-
-    Returns:
-        List of available backups with their Databricks URLs
-    """
-    # SECURITY: Only system admins can list database backups
-    is_system_admin = (
-        hasattr(group_context, "current_user")
-        and group_context.current_user
-        and getattr(group_context.current_user, "is_system_admin", False)
-    )
-
-    if not is_system_admin:
-        raise ForbiddenError("Only system administrators can list database backups.")
-
-    # Use the injected service
-    result = await service.list_backups(
-        catalog=request.catalog,
-        schema=request.schema_name,
-        volume_name=request.volume_name,
-    )
-
-    if not result["success"]:
-        raise KasalError(result.get("error", "Failed to list backups"))
-
-    return ListBackupsResponse(**result)
 
 
 @router.post("/housekeeping", dependencies=_SYSTEM_ADMIN_ONLY)

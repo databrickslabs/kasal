@@ -327,7 +327,7 @@ def build_kasal_backed_llm(inner: Any) -> Any:
             wrong window here is not a small thing: too large and the endpoint
             refuses the request, too small and the conversation is silently
             amputated. The transport already registers the real figure per
-            model (``LLMManager._register_context_window``).
+            model (``context_windows.register_context_window``).
             """
             inner = self.inner
             for attr in ("get_context_window_size", "context_window_size"):

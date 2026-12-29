@@ -11,8 +11,8 @@ and the public surface is unchanged.
   runs             the run registry: read / cancel / apply / revert
 
 Shared, non-duplicable pieces live beside them: ``run_state`` (the process-wide
-``_RUNS`` cache and its DB mirror) and ``config`` (model defaults + the task
-catalogue). The GEPA thread bridge lives in ``services/gepa/reflection.py``.
+``_RUNS`` cache and its DB mirror), ``config`` (model defaults + the task
+catalogue) and ``candidate_executor`` (the crew runner's GEPA ``predict_fn``). The GEPA thread bridge lives in ``services/gepa/reflection.py``.
 """
 
 from src.services.prompt_optimization.alignment import JudgeAlignmentMixin

@@ -10,8 +10,12 @@ here instead, over the pages the API returns, until ``limit`` jobs match or
 
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+from src.services.tools.databricks_jobs_utils.job_formatting import format_job_list
+from src.services.tools.databricks_jobs_utils.log import logger
 
 #: ``(method, endpoint, params=...)`` -> the decoded JSON body.
 JobsApiCall = Callable[..., Awaitable[dict[str, object]]]
@@ -89,3 +93,20 @@ def partial_scan_note(listing: JobListing) -> str:
         f"\nNote: searched the first {listing.scanned} jobs of the workspace; "
         "more exist. Narrow name_filter to find others.\n"
     )
+
+
+def listing_report(
+    tag: str,
+    listing: JobListing,
+    start_time: float,
+    header: str,
+    *,
+    include_creator: bool,
+) -> str:
+    """A listing as the agent reads it: the header, the jobs, how long it took."""
+    output = f"{header}:\n" + "=" * 80 + "\n"
+    output += format_job_list(listing.jobs, include_creator=include_creator)
+    output += partial_scan_note(listing)
+    execution_time = time.time() - start_time
+    logger.info("[%s] Completed in %.3fs", tag, execution_time)
+    return output + f"\n⏱️ Listed {len(listing.jobs)} jobs in {execution_time:.2f}s"

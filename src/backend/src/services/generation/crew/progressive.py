@@ -14,8 +14,8 @@ themselves are in the sibling ``progressive_*`` modules.
 
 import logging
 import traceback
-from contextlib import AbstractAsyncContextManager, nullcontext
-from typing import Any, ContextManager, Dict, List, Optional, Tuple
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,7 +26,6 @@ from src.db.lakebase_instance import lakebase_instance_from_config
 from src.repositories.crew_generator_repository import CrewGeneratorRepository
 from src.repositories.log_repository import LLMLogRepository
 from src.schemas.crew import CrewPlan, CrewStreamingRequest
-from src.schemas.genie import GenieSpace
 from src.services.catalog.templates import TemplateService
 from src.services.execution.logs.llm_log_service import LLMLogService
 from src.services.generation.agents import AgentGenerationService
@@ -42,14 +41,11 @@ from src.services.generation.crew.progressive_entities import (
 )
 from src.services.generation.crew.progressive_prompt import (
     PLAN_OUTLINE_PREFIX,
-    plan_constraints,
-    plan_messages,
-    plan_user_message,
+    plan_call_messages,
 )
 from src.services.generation.crew.progressive_shape import shape_plan
 from src.services.generation.crew.progressive_state import (
     GenerationContext,
-    IndexedTask,
     PlanInput,
     PlanItem,
     PlanResult,
@@ -57,15 +53,22 @@ from src.services.generation.crew.progressive_state import (
     Record,
     ToolContext,
     as_text,
-    str_list,
     text_field,
 )
 from src.services.generation.crew.progressive_tasks import (
     ancestor_tool_ids,
+    dependency_updates,
     find_agent_context,
+    genie_space_suggestion,
+    group_tasks,
+    llm_tool_entries,
     resolve_agent_id,
     task_brief,
     task_tool_ids,
+)
+from src.services.generation.crew.progressive_trace import (
+    set_trace_outputs,
+    trace_context,
 )
 from src.services.generation.mcp_assignment import (
     assign_mcps_to_tasks,
@@ -83,56 +86,6 @@ logger = logging.getLogger(__name__)
 async def _broadcast(generation_id: str, event: str, data: Dict[str, object]) -> None:
     """Send one SSE event on the generation's job channel."""
     await sse_manager.broadcast_to_job(generation_id, SSEEvent(data=data, event=event))
-
-
-def _trace_context(
-    request: CrewStreamingRequest, mlflow_enabled: bool
-) -> ContextManager[object]:
-    """The root trace span for the generation, or a no-op when tracing is off."""
-    if not mlflow_enabled:
-        return nullcontext()
-    try:
-        from src.services.mlflow.tracing import start_root_trace
-
-        return start_root_trace(
-            "crew_generation",
-            inputs={
-                "prompt": request.prompt,
-                "model": request.model or "default",
-            },
-        )
-    except Exception:
-        return nullcontext()
-
-
-def _set_trace_outputs(root_span: object, data: Dict[str, object]) -> None:
-    """Populate the trace response, which otherwise shows null."""
-    try:
-        from src.services.mlflow.mlflow_parent_setup import (
-            set_root_span_outputs,
-        )
-
-        set_root_span_outputs(root_span, data)
-    except Exception as exc:
-        logger.debug("Could not set the root span outputs: %s", exc)
-
-
-def _group_tasks(
-    plan_tasks: List[PlanItem],
-) -> Tuple[Dict[str, List[IndexedTask]], List[IndexedTask]]:
-    """Split the plan's tasks by assigned agent (lower-cased), plus the unassigned ones.
-
-    Each task keeps its position in the plan.
-    """
-    tasks_by_agent: Dict[str, List[IndexedTask]] = {}
-    unassigned: List[IndexedTask] = []
-    for index, task_plan in enumerate(plan_tasks):
-        assigned = text_field(task_plan, "assigned_agent")
-        if assigned:
-            tasks_by_agent.setdefault(assigned.lower(), []).append((index, task_plan))
-        else:
-            unassigned.append((index, task_plan))
-    return tasks_by_agent, unassigned
 
 
 class ProgressiveGenerationMixin(CrewGenerationBase):
@@ -174,7 +127,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         # A child task has a different current_task(), so every
         # routed_scoped_session() below opens its own session rather than reusing
         # the request's (already-closed) one.
-        with _trace_context(request, mlflow_enabled) as root_span:
+        with trace_context(request, mlflow_enabled) as root_span:
             try:
                 # ChatMode 'chat' answer mode runs a SINGLE Agent.kickoff_async.
                 # The bespoke plan + agent + task LLM generations would add ~3
@@ -373,7 +326,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         tool_id_to_title = {
             tool_id: title for title, tool_id in tools.name_to_id.items()
         }
-        tasks_by_agent, unassigned = _group_tasks(plan.tasks)
+        tasks_by_agent, unassigned = group_tasks(plan.tasks)
         logger.info(
             "PROGRESSIVE [%s]: Interleaved agent→task generation", ctx.generation_id
         )
@@ -421,14 +374,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 request.tools, tool_service
             )
             tools.name_to_id = self._create_tool_name_to_id_map(tools_with_details)
-            tools.available_for_llm = [
-                {
-                    "name": t.get("title") or t.get("name", ""),
-                    "description": t.get("description", ""),
-                }
-                for t in tools_with_details
-                if t.get("title") or t.get("name")
-            ]
+            tools.available_for_llm = llm_tool_entries(tools_with_details)
             logger.info(
                 "PROGRESSIVE [%s]: Resolved %d workspace tools",
                 generation_id,
@@ -651,7 +597,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
         )
         await _broadcast(generation_id, "generation_complete", gen_complete_data)
         logger.info("PROGRESSIVE [%s]: Generation complete", generation_id)
-        _set_trace_outputs(root_span, gen_complete_data)
+        set_trace_outputs(root_span, gen_complete_data)
 
     async def _auto_execute_result(
         self,
@@ -742,19 +688,7 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 )
             system_message = PLAN_OUTLINE_PREFIX + system_message
 
-        system_cap, cap_instruction = plan_constraints(inputs.caps)
-        # Plan against what the USER actually asked, not the LLM rewrite the
-        # dispatcher passes as ``prompt`` (which grows steps the user never named).
-        typed = getattr(request, "original_prompt", None)
-        planning_prompt = (
-            typed if isinstance(typed, str) and typed.strip() else request.prompt
-        )
-        user_message = plan_user_message(
-            planning_prompt, cap_instruction, inputs.mcp_capabilities
-        )
-        messages = plan_messages(
-            system_cap + system_message + inputs.exemplars, user_message
-        )
+        user_message, messages = plan_call_messages(request, system_message, inputs)
 
         # 4000 (was 2000): reasoning models spend part of the budget on hidden
         # reasoning tokens, so 2000 could exhaust before the plan JSON closed.
@@ -816,12 +750,12 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
                 enabled_only=True,
             )
             if response.spaces:
-                return _space_suggestion(response.spaces[0])
+                return genie_space_suggestion(response.spaces[0])
 
             # Fallback: first available space if the search returned nothing
             response = await genie_repo.get_spaces(page_size=1, enabled_only=True)
             if response.spaces:
-                return _space_suggestion(response.spaces[0])
+                return genie_space_suggestion(response.spaces[0])
 
             return None
         except Exception as e:
@@ -836,56 +770,22 @@ class ProgressiveGenerationMixin(CrewGenerationBase):
     ) -> None:
         """Resolve task context references (names) to database IDs."""
         effective_repo = repo or self.crew_generator_repository
-
-        task_name_to_id: Dict[str, str] = {}
-        for t in task_results:
-            name = as_text(t.get("name"))
-            tid = as_text(t.get("id"))
-            if name and tid:
-                task_name_to_id[name] = tid
-
-        for t in task_results:
-            context_refs = str_list(_plan_of(t), "context")
-            if not context_refs:
-                continue
-
-            resolved_ids: List[str] = []
-            for ref in context_refs:
-                dep_id = task_name_to_id.get(ref)
-                if dep_id and dep_id != t.get("id"):
-                    resolved_ids.append(dep_id)
-
-            if resolved_ids:
-                try:
-                    await effective_repo.update_task_dependencies(
-                        as_text(t["id"]), resolved_ids
-                    )
-                    t["context"] = resolved_ids
-                    logger.info(
-                        "PROGRESSIVE [%s]: Task '%s' dependencies: %s",
-                        generation_id,
-                        t.get("name"),
-                        resolved_ids,
-                    )
-                except Exception as e:
-                    logger.error(
-                        "PROGRESSIVE [%s]: Failed to set deps for '%s': %s",
-                        generation_id,
-                        t.get("name"),
-                        e,
-                    )
-
-
-def _plan_of(task_result: Record) -> Dict[str, object]:
-    """The plan entry a saved task was generated from (empty when absent)."""
-    plan = task_result.get("_plan")
-    return plan if isinstance(plan, dict) else {}
-
-
-def _space_suggestion(space: GenieSpace) -> Dict[str, object]:
-    """The fields of a Genie space the frontend needs to suggest it."""
-    return {
-        "id": space.id,
-        "name": space.name,
-        "description": space.description or "",
-    }
+        for t, resolved_ids in dependency_updates(task_results):
+            try:
+                await effective_repo.update_task_dependencies(
+                    as_text(t["id"]), resolved_ids
+                )
+                t["context"] = resolved_ids
+                logger.info(
+                    "PROGRESSIVE [%s]: Task '%s' dependencies: %s",
+                    generation_id,
+                    t.get("name"),
+                    resolved_ids,
+                )
+            except Exception as e:
+                logger.error(
+                    "PROGRESSIVE [%s]: Failed to set deps for '%s': %s",
+                    generation_id,
+                    t.get("name"),
+                    e,
+                )

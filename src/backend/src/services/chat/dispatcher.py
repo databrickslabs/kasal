@@ -4,29 +4,19 @@ Service for dispatching natural language requests to appropriate generation serv
 This module provides business logic for analyzing user messages and determining
 whether they want to generate an agent, task, or crew, then calling the appropriate service.
 
-The deterministic policy lives in ``intent_rules`` (over ``intent_vocabulary``), the
-per-model circuit breaker in ``intent_breaker``, and the per-intent routes in
-``intent_generation`` and ``intent_catalog``. This module owns the model calls, the
-reads that feed them and the MLflow tracing around one dispatch.
+The deterministic policy lives in ``intent_rules`` (over ``intent_vocabulary``), one
+model call (retry, per-model circuit breaker, concurrency cap) in
+``intent_model_calls`` over ``intent_breaker``, and the per-intent routes in
+``intent_generation`` and ``intent_catalog``. This module owns the model chain, the
+reads that feed it and the MLflow tracing around one dispatch.
 """
 
-import asyncio
 import contextlib
 import logging
 from contextlib import nullcontext
 from typing import Any, ContextManager, Dict, List, Mapping, Optional, Tuple
 
-try:
-    import mlflow as _mlflow
-
-    _HAS_MLFLOW = True
-except ImportError:
-    _mlflow = None  # type: ignore[assignment]
-    _HAS_MLFLOW = False
-
-
 from src.core.cache import intent_cache
-from src.core.llm.robust_json import robust_json_parser
 from src.schemas.dispatcher import DispatcherRequest, DispatcherResponse, IntentType
 
 # The templates these prompts come from live in the database and are optimizable
@@ -42,26 +32,23 @@ from src.services.flow_builder.flow_service import FlowService
 from src.services.generation.agents import AgentGenerationService
 from src.services.generation.crews import CrewGenerationService
 from src.services.generation.tasks import TaskGenerationService
-from src.services.llm.manager import LLMManager
 from src.utils.user_context import GroupContext
 
-from . import intent_breaker
 from . import intent_vocabulary as _vocabulary
-from .intent_breaker import BreakerState
 from .intent_catalog import CATALOG_INTENTS, run_catalog_intent, unknown_result
 from .intent_generation import GENERATION_INTENTS, run_generation_intent
+from .intent_model_calls import IntentModelCalls
+from .intent_result import cached_intent, normalize_llm_result
 from .intent_rules import (
     SemanticAnalysis,
     analyze_message_semantics,
     build_tool_catalog,
     chat_mode_result,
-    clamped_confidence,
     explicit_creation_intent,
     fallback_intent,
     intent_cache_keys,
     intent_messages,
     intent_model_candidates,
-    is_known_intent,
     prefer_existing_result,
     resolve_effective_tools,
     resolve_surface_intent,
@@ -76,8 +63,11 @@ from .turn_routing import settle_turn_route
 logger = logging.getLogger(__name__)
 
 
-class DispatcherService:
-    """Service for dispatching natural language requests to generation services."""
+class DispatcherService(IntentModelCalls):
+    """Service for dispatching natural language requests to generation services.
+
+    One model call — retry, breaker, concurrency cap, its LLM span — comes from
+    ``IntentModelCalls``; this class walks the chain of them and owns the rest."""
 
     # --- Intent vocabulary (defined in intent_vocabulary; re-exposed here) ---
     TASK_ACTION_WORDS = _vocabulary.TASK_ACTION_WORDS
@@ -101,38 +91,6 @@ class DispatcherService:
     # --- Crew-first scoring constants ---
     CREW_BASE_SCORE = 6  # Crew is the default intent
     MULTI_STEP_BONUS = 4  # Bonus when multi-step workflow detected
-
-    # --- Retry / timeout constants ---
-    LLM_MAX_RETRIES = 3
-    LLM_INITIAL_BACKOFF = 1.0  # exponential: 1s, 2s, 4s
-    LLM_REQUEST_TIMEOUT = 30.0  # per-attempt timeout in seconds
-    RETRYABLE_ERROR_TERMS: frozenset = frozenset(
-        {
-            "timeout",
-            "connection",
-            "rate limit",
-            "ratelimit",
-            "too many requests",
-            "service unavailable",
-            "503",
-            "429",
-            "502",
-            "504",
-            "gateway",
-            "request_limit_exceeded",
-        }
-    )
-
-    # --- Circuit breaker state (class-level, shared across instances) ---
-    _intent_failures: Dict[str, BreakerState] = {}
-    _failure_threshold = 5
-    _circuit_reset_time = (
-        60  # seconds (shorter than embedding's 300s; intent is interactive)
-    )
-
-    # --- Concurrency control ---
-    _concurrency_semaphore: Optional[asyncio.Semaphore] = None
-    _max_concurrent_detections = 10
 
     # detect_intent sources where NO LLM produced the answer — the result came
     # from semantic analysis or the deterministic guardrail. Logging these as a
@@ -212,116 +170,6 @@ class DispatcherService:
         except Exception as e:
             logger.error("Failed to log LLM interaction: %s", e)
 
-    async def _call_llm_with_retry(
-        self,
-        messages: list,
-        model: str,
-        temperature: float = 0.3,
-        max_tokens: int = 4000,
-        extra_headers: Optional[dict] = None,
-    ) -> Tuple[str, Optional[str]]:
-        """Call LLMManager.completion with retry, timeout, and exponential backoff.
-
-        Args:
-            messages: Chat messages list
-            model: LLM model identifier
-            temperature: Sampling temperature
-            max_tokens: Maximum tokens in response
-            extra_headers: Optional extra HTTP headers (e.g. User-Agent for telemetry)
-
-        Returns:
-            ``(content, served_model)`` — the response text and the model key
-            that ACTUALLY answered. The two differ whenever `model` was
-            substituted (a Databricks model on a deployment with no workspace),
-            and the llmlog row has to name the one that ran.
-
-        Raises:
-            Last encountered exception after all retries are exhausted
-        """
-        last_error: Optional[Exception] = None
-
-        for attempt in range(self.LLM_MAX_RETRIES):
-            try:
-                completion_kwargs: Dict[str, Any] = dict(
-                    messages=messages,
-                    model=model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    with_served_model=True,
-                )
-                if extra_headers:
-                    completion_kwargs["extra_headers"] = extra_headers
-                out = await asyncio.wait_for(
-                    LLMManager.completion(**completion_kwargs),
-                    timeout=self.LLM_REQUEST_TIMEOUT,
-                )
-                # completion() returns (content, served_model) for
-                # with_served_model=True. Tolerate a bare string from any
-                # wrapper or stub that ignores the flag — an unknown served
-                # model is a worse log label, not a failed classification.
-                if isinstance(out, tuple):
-                    return out[0], out[1]
-                return out, None
-            except Exception as e:
-                last_error = e
-                error_str = str(e).lower()
-                is_retryable = any(
-                    term in error_str for term in self.RETRYABLE_ERROR_TERMS
-                )
-
-                if not is_retryable:
-                    logger.warning(
-                        "Non-retryable LLM error (attempt %s): %s", attempt + 1, e
-                    )
-                    raise
-
-                backoff = self.LLM_INITIAL_BACKOFF * (2**attempt)
-                logger.warning(
-                    "Retryable LLM error (attempt %s/%s), retrying in %ss: %s",
-                    attempt + 1,
-                    self.LLM_MAX_RETRIES,
-                    backoff,
-                    e,
-                )
-                if attempt < self.LLM_MAX_RETRIES - 1:
-                    await asyncio.sleep(backoff)
-
-        if last_error is None:  # unreachable while LLM_MAX_RETRIES >= 1
-            raise RuntimeError("no completion attempt was made")
-        raise last_error
-
-    # --- Circuit breaker helpers (state lives on the class; see intent_breaker) ---
-
-    @classmethod
-    def _check_circuit_breaker(cls, model: str) -> bool:
-        """Return True if the circuit is open (should fail fast)."""
-        return intent_breaker.is_open(
-            cls._intent_failures, model, cls._failure_threshold, cls._circuit_reset_time
-        )
-
-    @classmethod
-    def _record_failure(cls, model: str) -> None:
-        """Record a failure for the given model."""
-        intent_breaker.record_failure(
-            cls._intent_failures, model, cls._failure_threshold
-        )
-
-    @classmethod
-    def _record_success(cls, model: str) -> None:
-        """Reset failure counter on success."""
-        intent_breaker.record_success(cls._intent_failures, model)
-
-    # --- Concurrency helpers ---
-
-    @classmethod
-    def _get_semaphore(cls) -> asyncio.Semaphore:
-        """Lazy-init the concurrency semaphore."""
-        if cls._concurrency_semaphore is None:
-            cls._concurrency_semaphore = asyncio.Semaphore(
-                cls._max_concurrent_detections
-            )
-        return cls._concurrency_semaphore
-
     async def _walk_model_chain(
         self,
         messages: list,
@@ -380,71 +228,6 @@ class DispatcherService:
             return parsed, served or candidate, attempted
 
         return None, None, attempted
-
-    async def _complete_candidate(
-        self,
-        candidate: str,
-        messages: list,
-        span_name: str,
-        extra_headers: dict,
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """One completion against ``candidate``, under the semaphore and, when
-        MLflow is available, inside an LLM span that records what was sent and
-        what came back."""
-        async with self._get_semaphore():
-            if _HAS_MLFLOW and hasattr(_mlflow, "start_span"):
-                with _mlflow.start_span(name=span_name, span_type="LLM") as intent_span:
-                    if hasattr(intent_span, "set_inputs"):
-                        intent_span.set_inputs(
-                            {
-                                "model": candidate,
-                                "messages": messages,
-                                "temperature": 0.3,
-                            }
-                        )
-                    content, served = await self._call_llm_with_retry(
-                        messages=messages,
-                        model=candidate,
-                        extra_headers=extra_headers,
-                    )
-                    if hasattr(intent_span, "set_outputs"):
-                        intent_span.set_outputs(
-                            {"response": content[:500] if content else ""}
-                        )
-                    return content, served
-            return await self._call_llm_with_retry(
-                messages=messages,
-                model=candidate,
-                extra_headers=extra_headers,
-            )
-
-    @staticmethod
-    def _usable_intent_object(
-        candidate: str, content: Optional[str]
-    ) -> Optional[Dict[str, Any]]:
-        """The JSON object in a model's output, or None when it is not usable."""
-        if not content or not content.strip():
-            logger.warning(
-                "Intent model %s returned an empty response. Trying next fallback.",
-                candidate,
-            )
-            return None
-        try:
-            parsed = robust_json_parser(content)
-        except Exception as e:
-            logger.warning(
-                "Intent model %s returned unparseable output: %s. Trying next fallback.",
-                candidate,
-                e,
-            )
-            return None
-        if not isinstance(parsed, dict):
-            logger.warning(
-                "Intent model %s did not return a JSON object. Trying next fallback.",
-                candidate,
-            )
-            return None
-        return parsed
 
     @classmethod
     def _intent_model_candidates(
@@ -549,7 +332,7 @@ class DispatcherService:
         )
         cached: Optional[Dict[str, Any]] = await intent_cache.get(group_id, cache_key)
         if cached is not None:
-            return self._cached_intent(message, cached, chat_mode, model)
+            return cached_intent(message, cached, chat_mode, model)
 
         from src.services.otel_tracing.generation_scope import generation_step
 
@@ -565,7 +348,7 @@ class DispatcherService:
         # The model that ACTUALLY answered, which is rarely the first candidate:
         # the chain walks preferred -> fast fallbacks -> last resort.
         result["model"] = used_model
-        self._normalize_llm_result(
+        normalize_llm_result(
             result, message, semantic_analysis, available_tools, chat_mode
         )
 
@@ -584,87 +367,6 @@ class DispatcherService:
             "detect_intent", group_context=group_context
         )
         return system_prompt or DETECT_INTENT_TEMPLATE
-
-    def _cached_intent(
-        self,
-        message: str,
-        cached: Dict[str, Any],
-        chat_mode: bool,
-        model: str,
-    ) -> Dict[str, Any]:
-        """A cached classification, with the per-surface rule applied again.
-
-        A result cached before this guardrail existed (or from a weak model) must
-        not keep misrouting, and ChatMode hits still collapse task/agent to crew.
-        """
-        logger.info("Intent cache hit for model %s", model)
-        cached["source"] = "cache"
-        new_intent, reason = self._resolve_surface_intent(
-            message, cached.get("intent"), chat_mode
-        )
-        if reason:
-            logger.info("Intent override (cache): %s -> '%s'.", reason, new_intent)
-            cached["intent"] = new_intent
-            cached["confidence"] = max(float(cached.get("confidence") or 0), 0.95)
-            cached["source"] = "cache+surface_override"
-        return cached
-
-    def _normalize_llm_result(
-        self,
-        result: Dict[str, Any],
-        message: str,
-        semantic_analysis: SemanticAnalysis,
-        available_tools: Optional[List[Dict[str, str]]],
-        chat_mode: bool,
-    ) -> None:
-        """Fill, clamp and validate what the LLM returned, in place."""
-        if "intent" not in result:
-            result["intent"] = semantic_analysis["suggested_intent"]
-        elif result["intent"] is not None and not is_known_intent(result["intent"]):
-            # A name the router cannot dispatch would fail when the response is built.
-            logger.warning(
-                "Intent model returned unknown intent %r; using the semantic suggestion",
-                result["intent"],
-            )
-            result["intent"] = semantic_analysis["suggested_intent"]
-        if "confidence" not in result:
-            result["confidence"] = 0.5
-        else:
-            # LLMs sometimes return values > 1.0 (e.g., 1.2 for 120%)
-            result["confidence"] = clamped_confidence(result["confidence"])
-        # A model may send null here; the enrichment below needs a dict to write into.
-        if not isinstance(result.get("extracted_info"), dict):
-            result["extracted_info"] = {}
-        if "suggested_prompt" not in result:
-            result["suggested_prompt"] = message
-
-        # Keep only the suggested tools that were actually offered.
-        raw_tools = result.get("suggested_tools", [])
-        if available_tools and isinstance(raw_tools, list):
-            valid_titles = {t["title"] for t in available_tools}
-            result["suggested_tools"] = [t for t in raw_tools if t in valid_titles]
-        else:
-            result["suggested_tools"] = []
-
-        # Enhance extracted_info with semantic analysis (factual only)
-        result["extracted_info"]["semantic_analysis"] = semantic_analysis
-
-        # Per-surface guardrail (keeps the LLM's extracted_info/suggested_prompt).
-        new_intent, reason = self._resolve_surface_intent(
-            message, result.get("intent"), chat_mode
-        )
-        if reason:
-            logger.info(
-                "Intent override: LLM returned '%s', %s -> forcing '%s'.",
-                result.get("intent"),
-                reason,
-                new_intent,
-            )
-            result["intent"] = new_intent
-            result["confidence"] = max(float(result.get("confidence") or 0), 0.95)
-            result["source"] = "llm+surface_override"
-        else:
-            result["source"] = "llm"
 
     async def _route_to_capability(
         self,

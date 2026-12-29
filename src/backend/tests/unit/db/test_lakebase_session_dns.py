@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from databricks.sdk.service.postgres import Endpoint, EndpointHosts, EndpointStatus
 
-from src.db import lakebase_errors
+from src.db import lakebase_endpoints, lakebase_errors
 from src.db import lakebase_session as _mod
 
 
@@ -50,8 +50,8 @@ def test_first_endpoint_host_skips_endpoints_without_a_host():
         Endpoint(status=EndpointStatus(hosts=EndpointHosts(host="late.example.com"))),
     ]
 
-    assert _mod._first_endpoint_host(endpoints) == "ep.example.com"
-    assert _mod._first_endpoint_host(endpoints[:3]) is None
+    assert lakebase_endpoints.first_endpoint_host(endpoints) == "ep.example.com"
+    assert lakebase_endpoints.first_endpoint_host(endpoints[:3]) is None
 
 
 def test_error_predicates_keep_their_lakebase_session_import_path():

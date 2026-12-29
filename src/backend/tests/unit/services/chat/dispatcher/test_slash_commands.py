@@ -174,7 +174,7 @@ class TestSlashCommandDetection:
         svc.template_service.get_template_content = AsyncMock(return_value="prompt")
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
         ) as mock_completion:
             result = await svc.detect_intent("/list crews", "test-model")

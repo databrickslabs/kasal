@@ -140,8 +140,9 @@ The four parent-side subprocess modules, shared by both subprocess paths:
   produces comes from it, via `KasalDBSpanExporter`. Do not add a second listener
   class that writes traces — that is how the codebase ended up with three
   generations of dead listeners. If a new event needs to show up in the trace,
-  map it in the bridge (`_EVENT_SPAN_MAP` **and** the `_EVENT_CLASSES`
-  subscription list in `register()` — a mapping without a subscription writes
+  map it for the bridge in `otel_tracing/event_subscriptions.py`
+  (`_EVENT_SPAN_MAP` **and** the `_EVENT_CLASSES` subscription list that
+  `OTelEventBridge.register()` walks — a mapping without a subscription writes
   nothing, silently).
 - **Logging**: `src/core/logger.py` owns loggers; `execution/logs/` owns capture;
   `execution/subprocess_bootstrap.py` sets a child interpreter up. Note

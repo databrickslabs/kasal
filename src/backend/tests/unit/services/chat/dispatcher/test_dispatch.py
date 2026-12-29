@@ -23,7 +23,7 @@ class TestChatModeFastPath:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
         ) as mock_completion:
             result = await svc.detect_intent(
@@ -46,7 +46,7 @@ class TestChatModeFastPath:
         svc = build(DispatcherService)
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
         ) as mock_completion:
             result = await svc.detect_intent("/list crews", "m", chat_mode=True)
@@ -64,7 +64,7 @@ class TestChatModeFastPath:
         llm_content = '{"intent": "generate_agent", "confidence": 0.9}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ) as mock_completion:

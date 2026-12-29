@@ -115,7 +115,7 @@ class TestNoEnvironmentStripping:
         assert seen["client_id_env"] == "cid"
 
     @pytest.mark.asyncio
-    @patch("src.utils.databricks_auth.WorkspaceClient")
+    @patch("src.utils.service_principal_oauth.WorkspaceClient")
     async def test_sp_token_exchange_pins_oauth_and_keeps_the_pat_in_env(
         self, mock_wc, monkeypatch
     ):

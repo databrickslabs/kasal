@@ -78,6 +78,30 @@ class TestListBackupsAdvanced:
         assert len(result) == 1
         assert isinstance(result[0]["created_at"], datetime)
 
+    @pytest.mark.asyncio
+    async def test_a_listing_without_a_size_reports_zero(self):
+        """A volume row with ``file_size: None`` lists as size 0, not None.
+
+        The backup pages divide the size into megabytes, so a None size made
+        the whole listing fail with a TypeError.
+        """
+        repo = make_repo()
+        repo.volume_repo.list_volume_contents = AsyncMock(
+            return_value={
+                "success": True,
+                "files": [
+                    {
+                        "name": "kasal_backup_20240101_120000.db",
+                        "path": "/p/b.db",
+                        "file_size": None,
+                        "is_directory": False,
+                    }
+                ],
+            }
+        )
+        result = await repo.list_backups("cat", "sch", "vol")
+        assert [backup["size"] for backup in result] == [0]
+
 
 class TestGetDatabaseInfoExtended:
 

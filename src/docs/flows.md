@@ -122,7 +122,7 @@ differently.
 ```text
 POST /executions  (execution_type: "flow")
   └─ ExecutionService.create_execution           schemas/execution.py → execution config
-      └─ KasalExecutionService.run_flow_execution  loads the flow, adds flow_id / group context
+      └─ KasalExecutionService.run_flow_execution  kasal_flow_runs.py: loads the flow, adds flow_id / group context
           └─ run_flow_in_process                   flow_execution_runner.py
               └─ ProcessFlowExecutor.run_flow_isolated
                   └─ mp.get_context("spawn").Process(...)     ← a NEW OS process
@@ -159,7 +159,9 @@ are processed at class creation. Methods are generated in three families:
 
 Three processors do the work of turning config into method inputs —
 `FlowProcessorManager.process_starting_points`, `.process_listeners`,
-`.process_routers` — and `FlowMethodFactory` builds the callables
+`.process_routers`, implemented in the `modules/flow_processing/` package
+(`starting_points.py`, `listeners.py`, `routers.py`, over the shared
+`task_build.py` and `canvas.py`) — and `FlowMethodFactory` builds the callables
 (`modules/flow_methods.py`).
 
 The method **names are the contract** between frontend and backend: the
@@ -310,7 +312,7 @@ parsing: they map a named output field of a source task onto a state variable.
 Each generated method that owns crews builds a `Crew` from its task list and
 kicks it off. Several things happen around that:
 
-- **Inputs.** `crew_inputs_from_state(flow)` passes the flow's state as the
+- **Inputs.** `crew_inputs_from_state(flow)` (`modules/flow_crew_run.py`) passes the flow's state as the
   crew's kickoff inputs, minus `id`. This is what makes `{topic}` in a task
   description resolve. Without it a crew interpolated nothing and executed its
   template literally.

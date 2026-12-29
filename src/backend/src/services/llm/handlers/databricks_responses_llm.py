@@ -36,13 +36,16 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any
 
 from src.core.events import LLMCallType, LLMStreamChunkEvent, event_bus
 from src.core.llm.transport import OpenAICompletion
 from src.core.llm.transport.tool_rounds import cap_observation
+
+from .databricks_responses_diagnostics import log_request, log_response
+from .databricks_responses_input import MAX_INPUT_ID_LENGTH, sanitise_input
 
 if TYPE_CHECKING:
     from openai.types import responses
@@ -62,133 +65,6 @@ class ParsedResponse:
 
     text: str
     builtin_tool_outputs: list[dict[str, Any]] = field(default_factory=list)
-
-
-#: The Responses API rejects an ``input[].id`` longer than this.
-_MAX_INPUT_ID_LENGTH = 64
-
-
-class _ChatFunction(TypedDict, total=False):
-    """``function`` of a Chat Completions tool call."""
-
-    name: str
-    arguments: str
-
-
-class _ChatToolCall(TypedDict, total=False):
-    """One entry of a Chat Completions assistant message's ``tool_calls``."""
-
-    id: str
-    function: _ChatFunction
-
-
-def _scrub(item: dict[str, object]) -> None:
-    """Drop or trim the fields the Responses API rejects on any input item."""
-    # CrewAI's executor stamps a top-level ``cache_breakpoint`` flag on
-    # messages for prompt caching (crewai.llms.cache.mark_cache_breakpoint).
-    # Only Claude's native caching understands it; the Responses API
-    # rejects it with 400 "Unknown parameter: 'input[N].cache_breakpoint'".
-    # Strip it here — the sibling handlers (databricks_retry_llm and the
-    # exported-app databricks_llm) do the same for chat completions.
-    item.pop("cache_breakpoint", None)
-
-    # Drop an empty ``name``. CrewAI can emit a message with
-    # ``name=""``; the Responses API rejects it with 400
-    # "Invalid 'input[N].name': empty string. Expected a string with
-    # minimum length 1". The field is optional, so omit it when blank.
-    if "name" in item and not item["name"]:
-        item.pop("name", None)
-
-    # Truncate oversized IDs
-    item_id = item.get("id")
-    if isinstance(item_id, str) and len(item_id) > _MAX_INPUT_ID_LENGTH:
-        item["id"] = item_id[:_MAX_INPUT_ID_LENGTH]
-
-
-def _function_call_output(
-    item: dict[str, object], dropped_call_ids: set[str]
-) -> list[object]:
-    """A ``role: "tool"`` message as a ``function_call_output`` item."""
-    call_id = item.get("tool_call_id", "")
-    if call_id in dropped_call_ids:
-        # Its function_call was dropped for a blank name; a
-        # function_call_output with no matching call is a 400.
-        return []
-    output = item.get("content", "")
-    if output is None:
-        output = ""
-    return [{"type": "function_call_output", "call_id": call_id, "output": str(output)}]
-
-
-def _function_calls(
-    tool_calls: Iterable[_ChatToolCall], dropped_call_ids: set[str]
-) -> list[object]:
-    """An assistant message's ``tool_calls`` as ``function_call`` items."""
-    calls: list[object] = []
-    for tc in tool_calls:
-        func = tc.get("function", {})
-        name = func.get("name", "")
-        if not name:
-            # Cannot send a function_call with a blank name;
-            # drop it and remember to drop its output too.
-            dropped_call_ids.add(tc.get("id", ""))
-            continue
-        calls.append(
-            {
-                "type": "function_call",
-                "call_id": tc.get("id", ""),
-                "name": name,
-                "arguments": func.get("arguments", "{}"),
-            }
-        )
-    return calls
-
-
-def _sanitise_item(item: object, dropped_call_ids: set[str]) -> list[object]:
-    """What one input item becomes on the wire: none, one, or several items."""
-    if not isinstance(item, dict):
-        return [item]
-    entry = dict(item)  # shallow copy
-    _scrub(entry)
-
-    role = entry.get("role")
-    # Convert role:"tool" → function_call_output
-    if role == "tool":
-        return _function_call_output(entry, dropped_call_ids)
-    # Convert assistant tool_calls → function_call items
-    if role == "assistant" and "tool_calls" in entry:
-        return _function_calls(entry.get("tool_calls", []), dropped_call_ids)
-
-    # Replace null content with empty string
-    if "content" in entry and entry["content"] is None:
-        entry["content"] = ""
-    return [entry]
-
-
-def _sanitise_input(items: Iterable[object]) -> list[object]:
-    """Rewrite Chat Completions messages into Responses API input items.
-
-    CrewAI's executor builds messages in Chat Completions format
-    (role: assistant/tool with tool_calls), but the Responses API
-    uses a different schema:
-      - assistant tool calls → function_call items
-      - tool results (role: "tool") → function_call_output items
-      - content: null is rejected → use empty string
-      - id fields max 64 chars
-
-    A tool call with a blank function name cannot be sent: the Responses
-    API requires input[].name (min length 1) on a function_call. Track any
-    we drop so their matching function_call_output is dropped too — an
-    orphaned output ("No tool call found for call_id …") is just a
-    different 400. With the delegated-call shape now matching the transport
-    (see ``DatabricksResponsesLLM._delegate``), a blank name should not arise;
-    this is the belt-and-suspenders that stops one from failing the run.
-    """
-    sanitised: list[object] = []
-    dropped_call_ids: set[str] = set()
-    for item in items:
-        sanitised.extend(_sanitise_item(item, dropped_call_ids))
-    return sanitised
 
 
 #: What a round returns when its tools ran and the model must be asked again.
@@ -327,7 +203,7 @@ class DatabricksResponsesLLM(OpenAICompletion):
             params["max_output_tokens"] = cap
 
         # Sanitise input items for Responses API compatibility.
-        params["input"] = _sanitise_input(params.get("input", []))
+        params["input"] = sanitise_input(params.get("input", []))
 
         # tool_choice is deliberately NOT set here. This handler used to keep
         # "required" until a tool-call counter passed
@@ -819,9 +695,9 @@ class DatabricksResponsesLLM(OpenAICompletion):
                 if (
                     "id" in item_dict
                     and isinstance(item_dict["id"], str)
-                    and len(item_dict["id"]) > 64
+                    and len(item_dict["id"]) > MAX_INPUT_ID_LENGTH
                 ):
-                    item_dict["id"] = item_dict["id"][:64]
+                    item_dict["id"] = item_dict["id"][:MAX_INPUT_ID_LENGTH]
 
                 items.append(item_dict)
             except Exception:
@@ -844,79 +720,21 @@ class DatabricksResponsesLLM(OpenAICompletion):
     # Diagnostics
     # ------------------------------------------------------------------
 
-    def _log_request_params(self, params: dict[str, Any]) -> None:
-        """Log outgoing request details for debugging tool-calling issues."""
-        tool_count = len(params.get("tools", []))
-        input_count = len(params.get("input", []))
-        has_instructions = bool(params.get("instructions"))
-        tool_choice = params.get("tool_choice", "not set")
-        tool_names = [
-            t.get("name", "?") for t in params.get("tools", []) if isinstance(t, dict)
-        ]
+    def _log_request_params(self, params: Mapping[str, object]) -> None:
+        """Log outgoing request details (see ``databricks_responses_diagnostics``).
 
-        logger.info(
-            "[DatabricksCodex] Responses API request: model=%s, input_items=%d, "
-            "tools=%d%s, tool_choice=%s, has_instructions=%s",
-            params.get("model", "?"),
-            input_count,
-            tool_count,
-            f" ({', '.join(tool_names)})" if tool_names else "",
-            tool_choice,
-            has_instructions,
+        Full tool schemas are logged ONCE per handler instance. Previously they
+        were logged on EVERY request (the request line already carries the tool
+        names) — up to 500 chars per tool per iteration, re-logged even on cache
+        hits.
+        """
+        with_tool_schemas = bool(params.get("tools")) and not getattr(
+            self, "_tool_schemas_logged", False
         )
-
-        # Log full tool schemas ONCE per handler instance for debugging format
-        # issues. Previously this fired on EVERY request (the request line
-        # above already carries the tool names) — up to 500 chars per tool per
-        # iteration, re-logged even on cache hits.
-        if params.get("tools") and not getattr(self, "_tool_schemas_logged", False):
+        if with_tool_schemas:
             self._tool_schemas_logged = True
-            for i, tool in enumerate(params["tools"]):
-                logger.info(
-                    "[DatabricksCodex] Tool[%d] schema: %s",
-                    i,
-                    json.dumps(tool, default=str)[:500],
-                )
+        log_request(params, with_tool_schemas=with_tool_schemas)
 
-    def _log_response(self, response: Any) -> None:
-        """Log response details for debugging."""
-        output_types = []
-        phases = []
-        if hasattr(response, "output") and response.output:
-            for item in response.output:
-                item_type = getattr(item, "type", "unknown")
-                output_types.append(item_type)
-                phase = getattr(item, "phase", None)
-                if phase:
-                    phases.append(phase)
-
-        function_calls = self._extract_function_calls_from_response(response)
-        text_len = (
-            len(response.output_text or "") if hasattr(response, "output_text") else 0
-        )
-
-        logger.info(
-            "[DatabricksCodex] Responses API response: output_items=%s, "
-            "function_calls=%d, text_len=%d, phases=%s, status=%s",
-            output_types,
-            len(function_calls),
-            text_len,
-            phases or "none",
-            getattr(response, "status", "unknown"),
-        )
-
-        # Log first 200 chars of text output for quick debugging
-        if text_len > 0 and text_len < 500:
-            logger.info(
-                "[DatabricksCodex] Response text: %s",
-                (response.output_text or "")[:200],
-            )
-
-        # Log function call details if any
-        for i, fc in enumerate(function_calls):
-            logger.info(
-                "[DatabricksCodex] Function call[%d]: name=%s, args=%s",
-                i,
-                fc.get("name", "?"),
-                str(fc.get("arguments", ""))[:200],
-            )
+    def _log_response(self, response: object) -> None:
+        """Log response details (see ``databricks_responses_diagnostics``)."""
+        log_response(response, self._extract_function_calls_from_response(response))

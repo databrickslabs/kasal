@@ -8,152 +8,37 @@ MCP client library with Databricks OAuth authentication.
 import asyncio
 import contextlib
 import logging
-import threading
 import time
-import traceback
 from collections import deque
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from src.core.exceptions import MCPConnectionError
 from src.services.tools.mcp_adapter_utils import coerce_to_schema
-from src.utils.telemetry import KasalProduct, get_user_agent
+from src.services.tools.mcp_adapter_utils.errors import (
+    RETRYABLE_HTTP_STATUSES,
+    error_summary,
+    extract_http_status,
+    extract_mcp_error,
+    is_http_auth_error,
+    log_exception_group,
+)
+from src.services.tools.mcp_adapter_utils.throttle import (
+    server_call_gate,
+    wait_for_rate_limit,
+)
+from src.services.tools.mcp_adapter_utils.transport import (
+    MCPTransportMixin,
+    client_headers,
+)
 
-# Cap concurrent in-flight calls PER SERVER across all tools and threads.
-# CrewAI can emit many parallel tool_calls in one model response, and each MCP
-# execution runs in its own thread + event loop — an unthrottled stampede gets
-# the whole batch 429-rate-limited by managed endpoints (observed: 18 calls in
-# ~3s against /api/2.0/mcp/sql, all rejected). A threading semaphore (not an
-# asyncio one) coordinates across those per-call event loops.
-_MAX_CONCURRENT_CALLS_PER_SERVER = 3
-_SERVER_CALL_GATES: Dict[str, threading.BoundedSemaphore] = {}
-_SERVER_CALL_GATES_LOCK = threading.Lock()
-
-# HTTP statuses worth retrying with backoff: rate limiting + transient
-# upstream failures.
-_RETRYABLE_HTTP_STATUSES = {429, 502, 503, 504}
+logger = logging.getLogger(__name__)
 
 #: Auth types whose rejected credential is retried as the app's service principal.
 _DATABRICKS_AUTH_TYPES = ("databricks_obo", "databricks_spn")
 
 
-def _client_headers(authorization: str) -> Dict[str, str]:
-    """The headers every MCP request sends: the credential, and the User-Agent
-    that identifies Kasal's MCP client in Databricks telemetry."""
-    return {
-        "Authorization": authorization,
-        "User-Agent": get_user_agent(KasalProduct.MCP),
-    }
-
-
-def _server_call_gate(server_url: str) -> threading.BoundedSemaphore:
-    """The shared per-server concurrency gate (created on first use)."""
-    with _SERVER_CALL_GATES_LOCK:
-        gate = _SERVER_CALL_GATES.get(server_url)
-        if gate is None:
-            gate = threading.BoundedSemaphore(_MAX_CONCURRENT_CALLS_PER_SERVER)
-            _SERVER_CALL_GATES[server_url] = gate
-        return gate
-
-
-def _extract_http_status(exc: BaseException) -> Optional[int]:
-    """The HTTP status buried in an exception, walking ExceptionGroup
-    sub-exceptions (anyio TaskGroups wrap httpx.HTTPStatusError)."""
-    response = getattr(exc, "response", None)
-    status = getattr(response, "status_code", None)
-    if isinstance(status, int):
-        return status
-    for sub in getattr(exc, "exceptions", None) or []:
-        found = _extract_http_status(sub)
-        if found is not None:
-            return found
-    return None
-
-
-def _extract_mcp_error(exc: BaseException) -> Optional[BaseException]:
-    """Find a protocol-level McpError anywhere in an ExceptionGroup tree.
-
-    The MCP SDK raises inside anyio task groups, so the McpError carrying the
-    server's actual error payload (e.g. UNAUTHENTICATED: "login to the
-    connection first") arrives wrapped in one or more ExceptionGroups.
-    """
-    try:
-        from mcp.shared.exceptions import McpError
-    except ImportError:  # pragma: no cover - mcp is a hard dependency
-        return None
-    if isinstance(exc, McpError):
-        return exc
-    for sub in getattr(exc, "exceptions", None) or []:
-        found = _extract_mcp_error(sub)
-        if found is not None:
-            return found
-    return None
-
-
-logger = logging.getLogger(__name__)
-
-
-def _extract_error_summary(exc: Exception) -> str:
-    """Extract a concise error summary from an exception, unwrapping ExceptionGroups."""
-    # ExceptionGroup: recurse into sub-exceptions
-    if hasattr(exc, "exceptions"):
-        parts = [_extract_error_summary(sub) for sub in exc.exceptions]
-        return "; ".join(parts)
-    # HTTP status from httpx / aiohttp / requests — include response body
-    if hasattr(exc, "response") and hasattr(exc.response, "status_code"):
-        body = ""
-        # An unread or closed body: report the status without it.
-        with contextlib.suppress(Exception):
-            body = exc.response.text[:500] if exc.response.text else ""
-        return f"HTTP {exc.response.status_code} - {exc}" + (
-            f" | body: {body}" if body else ""
-        )
-    if hasattr(exc, "status"):
-        return f"HTTP {exc.status} - {exc}"
-    return str(exc)
-
-
-def _is_http_auth_error(exc: Exception) -> bool:
-    """Check if an exception (or any sub-exception in an ExceptionGroup) is a 401/403 HTTP error."""
-    if hasattr(exc, "exceptions"):
-        return any(_is_http_auth_error(sub) for sub in exc.exceptions)
-    if hasattr(exc, "response") and hasattr(exc.response, "status_code"):
-        return exc.response.status_code in (401, 403)
-    if hasattr(exc, "status"):
-        return exc.status in (401, 403)
-    error_str = str(exc)
-    return "403" in error_str or "401" in error_str
-
-
-def _log_exception_group(exc: Exception, context: str) -> None:
-    """Log ExceptionGroup sub-exceptions for visibility."""
-    logger.error(f"{context}: {exc}")
-    logger.error(f"{context} traceback:\n{traceback.format_exc()}")
-    # Python 3.11+ ExceptionGroup / BaseExceptionGroup
-    if hasattr(exc, "exceptions"):
-        for i, sub_exc in enumerate(exc.exceptions):
-            logger.error(
-                f"{context} sub-exception [{i}]: {type(sub_exc).__name__}: {sub_exc}"
-            )
-            # Log HTTP response body for 4xx/5xx errors
-            if hasattr(sub_exc, "response"):
-                with contextlib.suppress(Exception):  # best-effort diagnostics
-                    body = (
-                        sub_exc.response.text[:500]
-                        if sub_exc.response.text
-                        else "(empty)"
-                    )
-                    logger.error(f"{context} sub-exception [{i}] response body: {body}")
-            if hasattr(sub_exc, "__traceback__"):
-                tb = "".join(
-                    traceback.format_exception(
-                        type(sub_exc), sub_exc, sub_exc.__traceback__
-                    )
-                )
-                logger.error(f"{context} sub-exception [{i}] traceback:\n{tb}")
-
-
-class MCPAdapter:
+class MCPAdapter(MCPTransportMixin):
     """
     MCP Adapter for both SSE and Streamable protocols.
 
@@ -215,7 +100,7 @@ class MCPAdapter:
             logger.info(f"MCPAdapter initialized with {len(self._tools)} tools")
 
         except Exception as e:
-            summary = _extract_error_summary(e)
+            summary = error_summary(e)
             self.initialization_error = MCPConnectionError(
                 server_name=self.server_url,
                 server_url=self.server_url,
@@ -246,7 +131,7 @@ class MCPAdapter:
             logger.warning("MCP discovery using non-Bearer auth type")
 
         tools, last_error = await self._discover_over_transports(
-            _client_headers(authorization)
+            client_headers(authorization)
         )
         if tools is not None:
             return tools
@@ -285,11 +170,11 @@ class MCPAdapter:
                 # only fail with a less useful transport error that masks the real
                 # one (e.g. UNAUTHENTICATED: "login to the connection first" was
                 # hidden behind "Expected text/event-stream, got application/json").
-                mcp_error = _extract_mcp_error(e)
+                mcp_error = extract_mcp_error(e)
                 if mcp_error is not None:
                     return self._fail_discovery_with(mcp_error, e), None
                 last_error = e
-                _log_exception_group(e, failure_context)
+                log_exception_group(e, failure_context)
                 if transport == "streamable_http":
                     logger.info("Falling back to SSE transport for tool discovery")
                 continue
@@ -306,7 +191,7 @@ class MCPAdapter:
         first but rejected by the MCP server).
         """
         return (
-            _is_http_auth_error(error)
+            is_http_auth_error(error)
             and self.server_params.get("auth_type") in _DATABRICKS_AUTH_TYPES
         )
 
@@ -332,7 +217,7 @@ class MCPAdapter:
             logger.info(
                 f"MCP SPN fallback using Bearer token (length={len(spn_auth['Authorization']) - 7})"
             )
-        discovery_headers = _client_headers(spn_auth["Authorization"])
+        discovery_headers = client_headers(spn_auth["Authorization"])
 
         try:
             tools = await self._discover_via_streamable_http(discovery_headers)
@@ -342,7 +227,7 @@ class MCPAdapter:
                     last_error,
                 )
         except Exception as e:
-            _log_exception_group(e, "SPN fallback streamable HTTP failed")
+            log_exception_group(e, "SPN fallback streamable HTTP failed")
 
         try:
             tools = await self._discover_via_sse(discovery_headers)
@@ -350,7 +235,7 @@ class MCPAdapter:
                 return self._adopt_spn_fallback("sse", spn_auth, tools), last_error
         except Exception as e:
             last_error = e
-            _log_exception_group(e, "SPN fallback SSE also failed")
+            log_exception_group(e, "SPN fallback SSE also failed")
         return [], last_error
 
     def _adopt_spn_fallback(
@@ -372,7 +257,7 @@ class MCPAdapter:
         self, last_error: Optional[Exception]
     ) -> List[Dict[str, object]]:
         """Record why every transport failed (shown in the UI) and return no tools."""
-        summary = _extract_error_summary(last_error) if last_error else "unknown error"
+        summary = error_summary(last_error) if last_error else "unknown error"
         self.initialization_error = MCPConnectionError(
             server_name=self.server_url,
             server_url=self.server_url,
@@ -400,76 +285,6 @@ class MCPAdapter:
         )
         logger.error(detail)
         return []
-
-    async def _discover_via_streamable_http(
-        self, clean_headers: Dict[str, str]
-    ) -> List[Dict[str, Any]]:
-        """Discover tools using streamable HTTP transport."""
-        from mcp.client.streamable_http import streamablehttp_client as connect
-
-        async def _attempt() -> List[Dict[str, Any]]:
-            async with connect(
-                self.server_url, headers=clean_headers, timeout=self.timeout_seconds
-            ) as (read_stream, write_stream, _):
-                logger.info(
-                    "Connected to MCP streamable HTTP endpoint for tool discovery"
-                )
-                return await self._list_tools_from_session(read_stream, write_stream)
-
-        # Hard deadline for the WHOLE attempt. The SDK's ``timeout`` only
-        # bounds the HTTP connect — a server that accepts the connection but
-        # never answers initialize/tools-list would otherwise hang crew
-        # preparation indefinitely (until the user force-stops the run).
-        return await asyncio.wait_for(_attempt(), timeout=self.timeout_seconds)
-
-    async def _discover_via_sse(
-        self, clean_headers: Dict[str, str]
-    ) -> List[Dict[str, Any]]:
-        """Discover tools using SSE transport (fallback)."""
-        from mcp.client.sse import sse_client
-
-        async def _attempt() -> List[Dict[str, Any]]:
-            async with sse_client(
-                self.server_url, headers=clean_headers, timeout=self.timeout_seconds
-            ) as (read_stream, write_stream):
-                logger.info("Connected to MCP SSE endpoint for tool discovery")
-                return await self._list_tools_from_session(read_stream, write_stream)
-
-        # Same hard deadline as the streamable attempt (see above).
-        return await asyncio.wait_for(_attempt(), timeout=self.timeout_seconds)
-
-    async def _list_tools_from_session(
-        self, read_stream: Any, write_stream: Any
-    ) -> List[Dict[str, Any]]:
-        """List tools from an established MCP session."""
-        from mcp import ClientSession
-
-        tools_list: List[Dict[str, Any]] = []
-        async with ClientSession(read_stream, write_stream) as session:
-            logger.info("Created MCP client session")
-            await session.initialize()
-            logger.info("MCP session initialized")
-
-            tools_result = await session.list_tools()
-            logger.info("Retrieved tools from MCP server")
-
-            if hasattr(tools_result, "tools") and tools_result.tools:
-                logger.info(f"Found {len(tools_result.tools)} tools")
-                for mcp_tool in tools_result.tools:
-                    tool_wrapper = {
-                        "name": mcp_tool.name,
-                        "description": mcp_tool.description,
-                        "mcp_tool": mcp_tool,
-                        "input_schema": mcp_tool.inputSchema,
-                        "adapter": self,
-                    }
-                    tools_list.append(tool_wrapper)
-                    self._tool_schemas[mcp_tool.name] = mcp_tool.inputSchema
-                    logger.debug(f"Added tool: {mcp_tool.name}")
-            else:
-                logger.warning("No tools found in MCP server response")
-
-        return tools_list
 
     def _convert_parameters(
         self, tool_name: str, parameters: Dict[str, Any]
@@ -538,7 +353,7 @@ class MCPAdapter:
         if not headers:
             raise ValueError("No authentication headers available")
 
-        clean_headers = _client_headers(headers["Authorization"])
+        clean_headers = client_headers(headers["Authorization"])
 
         # Per-server concurrency gate: parallel tool_calls queue here instead
         # of stampeding the endpoint into rate limiting. Acquired via
@@ -547,7 +362,7 @@ class MCPAdapter:
         # (it used to make none and fail with "exceptions must derive from
         # BaseException").
         attempts = max(1, self.max_retries)
-        gate = _server_call_gate(self.server_url)
+        gate = server_call_gate(self.server_url)
         await asyncio.to_thread(gate.acquire)
         try:
             for attempt in range(attempts):
@@ -577,9 +392,9 @@ class MCPAdapter:
                     # as httpx.HTTPStatusError wrapped in anyio ExceptionGroups
                     # — without this they bypassed retry entirely and the agent
                     # saw every call fail.
-                    status = _extract_http_status(e)
-                    if status not in _RETRYABLE_HTTP_STATUSES or is_last_attempt:
-                        _log_exception_group(e, f"Error executing MCP tool {tool_name}")
+                    status = extract_http_status(e)
+                    if status not in RETRYABLE_HTTP_STATUSES or is_last_attempt:
+                        log_exception_group(e, f"Error executing MCP tool {tool_name}")
                         raise
                     # Rate limits need a longer pause than flaky gateways.
                     backoff = (2**attempt) * (4 if status == 429 else 1)
@@ -608,42 +423,6 @@ class MCPAdapter:
             timeout=self.timeout_seconds,
         )
 
-    async def _execute_with_transport_unbounded(
-        self, tool_name: str, params: Dict[str, Any], clean_headers: Dict[str, str]
-    ) -> Any:
-        from mcp import ClientSession
-
-        if self._transport == "sse":
-            from mcp.client.sse import sse_client
-
-            async with sse_client(
-                self.server_url, headers=clean_headers, timeout=self.timeout_seconds
-            ) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    logger.info(
-                        f"Executing MCP tool (SSE): {tool_name} with parameters: {params}"
-                    )
-                    result = await session.call_tool(tool_name, params)
-                    logger.info(f"Tool {tool_name} executed successfully (SSE)")
-                    return result
-        else:
-            from mcp.client.streamable_http import streamablehttp_client as connect
-
-            async with connect(
-                self.server_url, headers=clean_headers, timeout=self.timeout_seconds
-            ) as (read_stream, write_stream, _):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    logger.info(
-                        f"Executing MCP tool (streamable HTTP): {tool_name} with parameters: {params}"
-                    )
-                    result = await session.call_tool(tool_name, params)
-                    logger.info(
-                        f"Tool {tool_name} executed successfully (streamable HTTP)"
-                    )
-                    return result
-
     def poll_session(self) -> "_PollSession":
         """One connection for MANY tool calls — the polling companion to the
         stateless ``execute_tool``.
@@ -668,31 +447,7 @@ class MCPAdapter:
 
     async def _wait_for_rate_limit(self) -> None:
         """Enforce sliding-window rate limiting (max calls per 60-second window)."""
-        if self.rate_limit <= 0:
-            return
-
-        now = time.monotonic()
-        window = 60.0
-
-        # Remove timestamps outside the window
-        while self._call_timestamps and (now - self._call_timestamps[0]) > window:
-            self._call_timestamps.popleft()
-
-        if len(self._call_timestamps) >= self.rate_limit:
-            oldest = self._call_timestamps[0]
-            wait_time = window - (now - oldest)
-            if wait_time > 0:
-                logger.info(
-                    f"Rate limit reached ({self.rate_limit} calls/min), "
-                    f"waiting {wait_time:.1f}s"
-                )
-                await asyncio.sleep(wait_time)
-                # Clean up again after waiting
-                now = time.monotonic()
-                while (
-                    self._call_timestamps and (now - self._call_timestamps[0]) > window
-                ):
-                    self._call_timestamps.popleft()
+        await wait_for_rate_limit(self._call_timestamps, self.rate_limit)
 
     async def _get_spn_fallback_headers(self) -> Optional[Dict[str, str]]:
         """Get SPN (Service Principal) authentication headers as fallback when OBO fails."""
@@ -802,7 +557,7 @@ class _PollSession:
         headers = await adapter._get_authentication_headers()
         if not headers:
             raise ValueError("No authentication headers available")
-        clean_headers = _client_headers(headers["Authorization"])
+        clean_headers = client_headers(headers["Authorization"])
 
         stack = AsyncExitStack()
         try:

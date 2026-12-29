@@ -1,8 +1,10 @@
 """DatabricksAppExporter: A2UI in the export, its baked config and themes, and the composer."""
 
 import ast
+import asyncio
 import json
 import re
+import sys
 
 import pytest
 
@@ -53,6 +55,46 @@ class TestA2UIBakedConfig:
         assert "def _a2ui_system_prompt(" not in agent  # no inline duplicate
 
     @pytest.mark.asyncio
+    async def test_a2ui_package_imports_without_kasal_source(
+        self, exporter, crew_data, tmp_path
+    ):
+        """The exported app has no ``src`` package, so its vendored composer
+        must import in an interpreter that cannot see Kasal at all. The package
+        used to ship the live ``__init__.py``, which imports the runner from
+        ``src``: every exported app then died at ``import agent_server.a2ui``."""
+        files = exported_files(await exporter.export(crew_data, {}))
+        (tmp_path / "agent_server").mkdir()
+        (tmp_path / "agent_server" / "__init__.py").write_text("")
+        for path, content in files.items():
+            if path.startswith("agent_server/a2ui/"):
+                dest = tmp_path / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(content, encoding="utf-8")
+        probe = (
+            "import sys; sys.path[:0] = [sys.argv[1]]; "
+            "from agent_server.a2ui.compose import compose_a2ui, guidance_for, "
+            "load_catalog; "
+            "from agent_server.a2ui.stream import SurfaceStreamer; "
+            "print(load_catalog(sys.argv[1] + '/agent_server/a2ui/catalog.json')"
+            ".get('surfaceKinds') is not None)"
+        )
+
+        # -I: no PYTHONPATH, no user site, no current directory — no ``src``.
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            probe,
+            str(tmp_path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=60)
+
+        assert proc.returncode == 0, err.decode()
+        assert out.decode().strip() == "True"
+
+    @pytest.mark.asyncio
     async def test_a2ui_config_baked(self, exporter, crew_data):
         """The workspace's resolved UIConfig (enabled + per-deliverable directives)
         is baked next to the composer so the deployed app matches live chat."""
@@ -90,12 +132,12 @@ class TestA2UIBakedConfig:
         shared renderer (live chat) supports flashcards + map (added in the a2ui
         flashcards/map work); regression-guard that the export kept up so those
         surfaces aren't dropped on the deployed app."""
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
+        surfaces = exported_files(await exporter.export(crew_data, {}))[
+            "frontend/src/components/RichSurface.tsx"
         ]
         # Extract the kinds listed in `const RICH = new Set([...])`.
-        m = re.search(r"const RICH = new Set\((\[[^\]]*\])\)", app, re.DOTALL)
-        assert m, "could not find the RICH surface-kind set in App.tsx"
+        m = re.search(r"const RICH = new Set\((\[[^\]]*\])\)", surfaces, re.DOTALL)
+        assert m, "could not find the RICH surface-kind set in RichSurface.tsx"
         rich = set(re.findall(r"'([a-z]+)'", m.group(1)))
         expected = {
             "document",
@@ -108,7 +150,7 @@ class TestA2UIBakedConfig:
         missing = expected - rich
         assert (
             not missing
-        ), f"App.tsx RICH set is missing surface kinds: {sorted(missing)}"
+        ), f"RichSurface.tsx RICH set is missing surface kinds: {sorted(missing)}"
 
     @pytest.mark.asyncio
     async def test_a2ui_surfaces_inherit_workspace_palette(self, exporter, crew_data):
@@ -119,22 +161,23 @@ class TestA2UIBakedConfig:
         workspace branding (the gap this closes)."""
         files = exported_files(await exporter.export(crew_data, {}))
         css = files["frontend/src/index.css"]
-        app = files["frontend/src/App.tsx"]
+        surfaces = files["frontend/src/components/RichSurface.tsx"]
+        themes = files["frontend/src/lib/surfaceThemes.ts"]
         # The Tailwind utilities the primitives use resolve to the --a2-* tokens.
         assert "--a2-card:" in css and "--a2-background:" in css
         assert "--color-card: hsl(var(--a2-card))" in css
         assert "--color-background: hsl(var(--a2-background))" in css
         # App injects the workspace palette as those tokens on every surface.
-        assert "themeToTokens" in app
-        assert "paletteForKind" in app
-        assert "kasal-a2ui" in app
+        assert "themeToTokens(framePalette(" in surfaces
+        assert "paletteForKind" in themes
+        assert "kasal-a2ui" in surfaces
 
     @pytest.mark.asyncio
     async def test_a2ui_surfaces_support_fullscreen(self, exporter, crew_data):
         """Every rich surface gets a native full-screen control (matching chat's
         expand), backed by the .kasal-a2ui:fullscreen page styling."""
         files = exported_files(await exporter.export(crew_data, {}))
-        app = files["frontend/src/App.tsx"]
+        app = files["frontend/src/components/RichSurface.tsx"]
         css = files["frontend/src/index.css"]
         assert "Maximize2" in app
         assert "requestFullscreen" in app and "exitFullscreen" in app
@@ -142,26 +185,34 @@ class TestA2UIBakedConfig:
 
     @pytest.mark.asyncio
     async def test_a2ui_themes_baked_into_frontend(self, exporter, crew_data):
-        """The workspace's deck/quiz palettes are baked into App.tsx (frontend-only,
-        NOT config.json) so the deployed app's themes match this workspace's live
-        chat. Unconfigured → "{}" (built-in themes), token always substituted."""
+        """The workspace's deck/quiz palettes are baked into the frontend's
+        baked.json (frontend-only, NOT config.json) so the deployed app's themes
+        match this workspace's live chat. Unconfigured → {} (built-in themes),
+        token always substituted."""
 
         # Default: no workspace themes → empty object, no leftover token.
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
-        ]
-        assert "{{WORKSPACE_THEMES_JSON}}" not in app
-        assert "const WORKSPACE_THEMES = {} as Record<string, ThemePalette>" in app
-        assert "themesFor('presentation')" in app and "themesFor('quiz')" in app
-        # Configured: the palette flows into the baked literal.
-        crew = dict(
-            crew_data,
-            a2ui_themes={
-                "presentation": {"accent": "#2272B4", "background": "#FFFFFF"}
-            },
+        files = exported_files(await exporter.export(crew_data, {}))
+        baked = files["frontend/src/baked.json"]
+        assert "{{WORKSPACE_THEMES_JSON}}" not in baked
+        assert json.loads(baked)["workspaceThemes"] == {}
+        assert (
+            "WORKSPACE_THEMES = baked.workspaceThemes as Record<string, Palette>"
+            in files["frontend/src/baked.ts"]
         )
-        app2 = exported_files(await exporter.export(crew, {}))["frontend/src/App.tsx"]
-        assert '"accent": "#2272B4"' in app2 and '"presentation"' in app2
+        surfaces = files["frontend/src/components/RichSurface.tsx"]
+        assert "themesFor('presentation')" in surfaces
+        assert "themesFor('quiz')" in surfaces
+        assert (
+            "WORKSPACE_THEMES[deliverable]"
+            in files["frontend/src/lib/surfaceThemes.ts"]
+        )
+        # Configured: the palette flows into the baked literal.
+        themes = {"presentation": {"accent": "#2272B4", "background": "#FFFFFF"}}
+        crew = dict(crew_data, a2ui_themes=themes)
+        baked2 = exported_files(await exporter.export(crew, {}))[
+            "frontend/src/baked.json"
+        ]
+        assert json.loads(baked2)["workspaceThemes"] == themes
         # Themes are frontend-only — never written into the composer config.
         config = json.loads(
             exported_files(await exporter.export(crew, {}))[
@@ -181,16 +232,18 @@ class TestA2UIBakedConfig:
         the workspace theme on the next export — the deck opens on Midnight and the
         workspace branding is silently ignored. The seed MUST be namespaced by the
         current workspace default so a config change surfaces the new palette."""
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
-        ]
+        files = exported_files(await exporter.export(crew_data, {}))
+        surfaces = files["frontend/src/components/RichSurface.tsx"]
+        hook = files["frontend/src/hooks/useDeckThemeChoice.ts"]
         # The buggy plain-seed pattern must be gone for BOTH deck and quiz.
-        assert "localStorage.getItem(DECK_THEME_KEY) || defaultId" not in app
-        assert "localStorage.getItem(QUIZ_THEME_KEY) || defaultId" not in app
+        for src in (surfaces, hook):
+            assert "localStorage.getItem(DECK_THEME_KEY) || defaultId" not in src
+            assert "localStorage.getItem(QUIZ_THEME_KEY) || defaultId" not in src
         # Pick is namespaced by the current workspace default (base), so a stale pick
-        # from an earlier baked default is discarded.
-        assert "useDeckThemeChoice" in app
-        assert "v.base === defaultId" in app
+        # from an earlier baked default is discarded — for both deck surfaces.
+        assert "useDeckThemeChoice(DECK_THEME_KEY, themes, defaultId)" in surfaces
+        assert "useDeckThemeChoice(QUIZ_THEME_KEY, themes, defaultId)" in surfaces
+        assert "v.base === defaultId" in hook
 
     @pytest.mark.asyncio
     async def test_deck_surface_frame_follows_picked_theme(self, exporter, crew_data):
@@ -199,15 +252,16 @@ class TestA2UIBakedConfig:
         slide inside while the frame stays on the workspace palette (e.g. a black frame
         around a Slate deck). The deck surfaces pass their active theme to SurfaceShell,
         which derives the frame's --a2-* tokens from it."""
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
-        ]
-        assert "function deckToPalette(" in app
+        files = exported_files(await exporter.export(crew_data, {}))
+        surfaces = files["frontend/src/components/RichSurface.tsx"]
+        themes = files["frontend/src/lib/surfaceThemes.ts"]
+        assert "function deckToPalette(" in themes
         # SurfaceShell derives frame tokens from the picked deck theme when given one
         # (the frameTheme branch leads the palette resolution).
-        assert "frameTheme" in app and "? deckToPalette(frameTheme)" in app
+        assert "framePalette(kind, deliverable, frameTheme)" in surfaces
+        assert "frameTheme" in themes and "? deckToPalette(frameTheme)" in themes
         # Both deck surfaces (presentation + quiz) hand their active theme to the frame.
-        assert app.count("frameTheme={theme}") >= 2
+        assert surfaces.count("frameTheme={theme}") >= 2
 
     @pytest.mark.asyncio
     async def test_a2ui_surface_dedupes_the_text_bubble(self, exporter, crew_data):
@@ -215,7 +269,7 @@ class TestA2UIBakedConfig:
         so the exported App must show the surface XOR the raw text bubble — never both
         (otherwise a Genie table/dashboard prints twice)."""
         app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
+            "frontend/src/components/Thread.tsx"
         ]
         # The render branch chooses one or the other (ternary), not Prose + surface.
         assert "RICH.has(m.a2ui.surfaceKind) ? (" in app
@@ -239,11 +293,14 @@ class TestA2UIBakedConfig:
     async def test_a2ui_palette_resolves_from_root_component(self, exporter, crew_data):
         """A surface rooted on a component-based deliverable (Forecast/Graph/Sequence/
         Album) must brand from that component, mirroring Kasal chat's A2uiSurface."""
-        app = exported_files(await exporter.export(crew_data, {}))[
-            "frontend/src/App.tsx"
-        ]
+        files = exported_files(await exporter.export(crew_data, {}))
+        app = files["frontend/src/lib/surfaceThemes.ts"]
         assert "ROOT_COMPONENT_TO_DELIVERABLE" in app
         assert "function deliverableForSurface(" in app
+        assert (
+            "deliverableForSurface(surface)"
+            in files["frontend/src/components/RichSurface.tsx"]
+        )
         for deliverable in ("forecast", "graph", "sequence", "album"):
             assert deliverable in app, deliverable
 
@@ -279,7 +336,7 @@ class TestA2UIComposer:
         )
         # The frontend polls for the surface and patches the message when ready.
         assert "export async function fetchA2ui(" in files["frontend/src/api.ts"]
-        assert "pollA2ui(" in files["frontend/src/App.tsx"]
+        assert "pollA2ui(" in files["frontend/src/hooks/useChat.ts"]
 
     @pytest.mark.asyncio
     async def test_a2ui_enabled_in_app_yaml(self, exporter, crew_data):
@@ -384,12 +441,12 @@ class TestA2UIComposer:
         """The composer prompt teaches the 'quiz' surface and the rich-intent
         heuristic treats quiz keywords as a rich (A2UI) request. The prompt now
         lives in the vendored shared composer, not inline in agent.py."""
-        compose = exported_files(await exporter.export(crew_data, {}))[
-            "agent_server/a2ui/compose.py"
-        ]
+        files = exported_files(await exporter.export(crew_data, {}))
+        compose = files["agent_server/a2ui/compose.py"]
         # System prompt instructs the model to build ONE Quiz component for quizzes.
         assert "surfaceKind from the USER'S REQUEST" in compose
         assert "for an explicitly requested quiz use 'quiz'" in compose
-        # Rich-intent vocabulary includes quiz terms so the surface is composed.
-        assert '"quiz",' in compose
+        # Rich-intent vocabulary (vendored beside the composer, which imports it)
+        # includes quiz terms so the surface is composed.
+        assert '"quiz",' in files["agent_server/a2ui/request_intent.py"]
         assert "Do not infer a quiz from the word assessment" in compose

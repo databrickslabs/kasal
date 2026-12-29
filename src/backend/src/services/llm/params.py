@@ -45,7 +45,9 @@ value is beside the model and workload someone actually measured.
 """
 
 import logging
-from typing import Any, Dict, Iterable, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from src.core.llm.model_capabilities import refused_params
 
 logger = logging.getLogger(__name__)
 
@@ -149,3 +151,54 @@ def resolve(
 def rejects(unsupported: Optional[Iterable[str]], name: str) -> bool:
     """Whether this endpoint refuses ``name``. The question, asked of data."""
     return str(name) in {str(item) for item in (unsupported or ())}
+
+
+def _declared_refusals(model_config: Mapping[str, object]) -> List[str]:
+    """The row's hand-declared ``unsupported_params``."""
+    declared = model_config.get("unsupported_params")
+    if isinstance(declared, (list, tuple, set, frozenset)):
+        return [str(name) for name in declared]
+    return []
+
+
+def refused_params_for(
+    model_config: Mapping[str, object], served_model: Optional[str]
+) -> List[str]:
+    """Parameter names to strip before the request is built.
+
+    The union of two sources, and both are needed:
+
+    * ``ModelConfig.unsupported_params`` — the hand-declared list. It is the
+      escape hatch for an endpoint nobody has measured, and for a workspace whose
+      serving config differs from ours.
+    * ``core.llm.model_capabilities`` — MEASURED refusals. This is what makes the
+      filter real: the column was empty for all 63 seeded models, so the filter
+      existed and stripped nothing, and `temperature` went to claude-opus-5 as a
+      400 in production.
+
+    Union rather than either/or so a declaration can only ever ADD to what we
+    know, never quietly cancel a measured refusal.
+
+    Matched on the SERVED model name with the catalogue key as a fallback: the key
+    is a Kasal alias and can differ from what the endpoint runs.
+    """
+    key = model_config.get("key")
+    measured = refused_params(served_model) or refused_params(
+        key if isinstance(key, str) else None
+    )
+    return sorted(set(_declared_refusals(model_config)) | set(measured))
+
+
+def sampling_params(
+    model_config: Mapping[str, object], served_model: str
+) -> Dict[str, object]:
+    """Declared sampling parameters, filtered by what this endpoint accepts.
+
+    One resolve() for every provider. Unset stays unset: a model with no
+    `params` sends exactly what it sent before this existed.
+    """
+    declared = model_config.get("params")
+    return resolve(
+        declared if isinstance(declared, Mapping) else None,
+        unsupported=refused_params_for(model_config, served_model),
+    )

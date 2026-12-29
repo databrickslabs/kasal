@@ -34,7 +34,7 @@ class TestPydanticValidationHandler:
     async def test_returns_422(self):
         from pydantic import BaseModel, ValidationError
 
-        from src.main import pydantic_validation_handler
+        from src.core.exception_handlers import pydantic_validation_handler
 
         class M(BaseModel):
             x: int
@@ -66,7 +66,7 @@ class TestSAIntegrityErrorHandler:
     async def test_returns_409(self):
         from sqlalchemy.exc import IntegrityError
 
-        from src.main import integrity_error_handler
+        from src.core.exception_handlers import integrity_error_handler
 
         exc = IntegrityError("INSERT", {}, Exception("UNIQUE constraint failed"))
         mock_request = MagicMock()
@@ -109,7 +109,7 @@ class TestLocalDevAuthMiddlewareEdgeCases:
     @pytest.mark.asyncio
     async def test_scope_without_headers_key_gets_empty_list(self):
         """Scope without 'headers' key should still inject the email header."""
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         received_scopes = []
 
@@ -128,7 +128,7 @@ class TestLocalDevAuthMiddlewareEdgeCases:
     async def test_the_fallback_identity_is_dev_at_localhost(self, monkeypatch):
         """A constant: LOCAL_DEV_USER_EMAIL is no longer an environment variable
         (the dev frontend sends its own identity header, which always wins)."""
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         monkeypatch.setenv("LOCAL_DEV_USER_EMAIL", "custom@example.com")
         received = []
@@ -152,7 +152,7 @@ class TestSecurityHeadersMiddlewareAdditional:
     @pytest.mark.asyncio
     async def test_both_response_start_and_body_messages_processed(self):
         """Middleware should add headers to response.start but pass body through."""
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         sent = []
 
@@ -772,12 +772,12 @@ class TestActiveLakebaseHealLogging:
         [((), "info", "complete"), ((object(),), "warning", "incomplete")],
     )
     async def test_complete_is_logged_only_without_gaps(self, gaps, level, phrase):
-        from src.main import _heal_activated_lakebase
+        from src.lifespan.database_startup import heal_activated_lakebase
 
         log = MagicMock()
         heal = AsyncMock(return_value=gaps)
         with patch("src.db.session.run_schema_self_heal", heal):
-            await _heal_activated_lakebase(_heal_session_factory(), log)
+            await heal_activated_lakebase(_heal_session_factory(), log)
 
         assert phrase in getattr(log, level).call_args.args[0]
         if gaps:
@@ -785,12 +785,12 @@ class TestActiveLakebaseHealLogging:
 
     @pytest.mark.asyncio
     async def test_a_heal_that_cannot_run_is_logged_as_skipped(self):
-        from src.main import _heal_activated_lakebase
+        from src.lifespan.database_startup import heal_activated_lakebase
 
         log = MagicMock()
-        heal = AsyncMock(side_effect=RuntimeError("connection reset"))
+        heal = AsyncMock(side_effect=ConnectionResetError("connection reset"))
         with patch("src.db.session.run_schema_self_heal", heal):
-            await _heal_activated_lakebase(_heal_session_factory(), log)
+            await heal_activated_lakebase(_heal_session_factory(), log)
 
         assert "skipped" in log.warning.call_args.args[0]
         log.info.assert_not_called()

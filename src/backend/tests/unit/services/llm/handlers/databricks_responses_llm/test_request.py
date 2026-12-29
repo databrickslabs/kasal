@@ -3,7 +3,7 @@
 import logging
 from unittest.mock import patch
 
-from .support import DatabricksResponsesLLM, handler_module
+from .support import DatabricksResponsesLLM, diagnostics_module
 
 
 class TestInit:
@@ -297,7 +297,7 @@ class TestSchemaLoggingOnce:
             "input": [],
             "tools": [{"name": "genie_tool", "parameters": {}}],
         }
-        with patch.object(handler_module, "logger") as mock_logger:
+        with patch.object(diagnostics_module, "logger") as mock_logger:
             handler._log_request_params(params)
             handler._log_request_params(params)
             handler._log_request_params(params)

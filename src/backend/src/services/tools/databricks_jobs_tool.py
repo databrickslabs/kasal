@@ -1,9 +1,6 @@
 import asyncio
 import base64
-import hashlib
-import json
 import logging
-import re
 import time
 from collections.abc import Mapping
 from typing import (
@@ -19,13 +16,11 @@ from typing import (
     Union,
 )
 
-import aiohttp
 from pydantic import BaseModel, PrivateAttr
 
 from src.services.databricks.workspace.host_guard import normalize_workspace_host
 from src.services.tools.base import BaseTool
 from src.services.tools.databricks_jobs_utils import (
-    JobListing,
     build_request_url,
     collect_jobs,
     fetch_run_outputs,
@@ -36,15 +31,18 @@ from src.services.tools.databricks_jobs_utils.auth import (
 from src.services.tools.databricks_jobs_utils.auth import (
     lookup_databricks_token as _lookup_databricks_token,
 )
-from src.services.tools.databricks_jobs_utils.errors import (
-    describe_error_body,
-    log_auth_failure,
+from src.services.tools.databricks_jobs_utils.client import (
+    JobsApiError,
+    jobs_auth_headers,
+    send_jobs_request,
 )
 from src.services.tools.databricks_jobs_utils.fields import as_object, as_objects
 from src.services.tools.databricks_jobs_utils.job_formatting import (
     format_job_details,
-    format_job_list,
     format_recent_runs,
+)
+from src.services.tools.databricks_jobs_utils.listing import (
+    listing_report,
 )
 from src.services.tools.databricks_jobs_utils.listing import (
     partial_scan_note as _partial_scan_note,
@@ -54,25 +52,20 @@ from src.services.tools.databricks_jobs_utils.notebook_analysis import (
     notebook_tasks,
     parameter_guidance,
 )
+from src.services.tools.databricks_jobs_utils.run_control import JobsRunControlMixin
 from src.services.tools.databricks_jobs_utils.run_formatting import (
     format_run_output,
     format_run_status,
     format_trigger,
     run_status_hint,
 )
+from src.services.tools.databricks_jobs_utils.run_request import run_now_payload
 from src.services.tools.databricks_jobs_utils.schema import (
     DISABLED_ACTIONS,
     VALID_ACTIONS,
     DatabricksJobsToolSchema,
 )
-from src.services.tools.databricks_jobs_utils.tracking import (
-    duplicate_run_text,
-    limit_reached_text,
-    reset_report,
-    tracked_run_note,
-)
 from src.services.tools.databricks_tool_utils import assert_tool_host
-from src.utils.telemetry import KasalProduct, get_user_agent_header
 
 # Re-exported: these names are part of this module's public surface.
 __all__ = [
@@ -84,10 +77,6 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
-
-
-# Global execution tracking dictionaries (outside of class to avoid Pydantic field interpretation)
-_GLOBAL_RUN_EXECUTIONS: Dict[str, str] = {}
 
 
 def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
@@ -103,33 +92,7 @@ def _run_async_in_sync_context(coro: Coroutine[Any, Any, _T]) -> _T:
     return run_async_with_context(coro, timeout=DEFAULT_TIMEOUT)
 
 
-def _run_execution_key(job_id: object, job_params: object) -> str:
-    """Identity of a run request: the job and its parameters."""
-    param_hash = (
-        DatabricksJobsTool._deterministic_hash(job_params)
-        if job_params
-        else "no_params"
-    )
-    return f"run_{job_id}_{param_hash}"
-
-
-def _listing_report(
-    tag: str,
-    listing: JobListing,
-    start_time: float,
-    header: str,
-    *,
-    include_creator: bool,
-) -> str:
-    output = f"{header}:\n" + "=" * 80 + "\n"
-    output += format_job_list(listing.jobs, include_creator=include_creator)
-    output += _partial_scan_note(listing)
-    execution_time = time.time() - start_time
-    logger.info(f"[{tag}] Completed in {execution_time:.3f}s")
-    return output + f"\n⏱️ Listed {len(listing.jobs)} jobs in {execution_time:.2f}s"
-
-
-class DatabricksJobsTool(BaseTool):
+class DatabricksJobsTool(JobsRunControlMixin, BaseTool):
     """
     A tool for managing Databricks Jobs using the Jobs API 2.2.
 
@@ -161,29 +124,6 @@ class DatabricksJobsTool(BaseTool):
         "monitor": None,  # No limit for monitoring
         "get_output": None,  # No limit for getting output
     }
-
-    @staticmethod
-    def _deterministic_hash(data: Any) -> str:
-        """Create a deterministic hash of the data."""
-        # Convert to JSON with sorted keys for consistent ordering
-        json_str = json.dumps(data, sort_keys=True, default=str)
-        # Use SHA256 for consistent hashing across instances
-        return hashlib.sha256(json_str.encode()).hexdigest()[:16]
-
-    @classmethod
-    def clear_execution_tracking(cls) -> None:
-        """Clear all execution tracking (mainly for testing)."""
-        global _GLOBAL_RUN_EXECUTIONS
-        _GLOBAL_RUN_EXECUTIONS.clear()
-        logger.info("[SINGLE_EXECUTION] Cleared all execution tracking")
-
-    @classmethod
-    def get_execution_stats(cls) -> Dict[str, int]:
-        """Get execution tracking statistics."""
-        global _GLOBAL_RUN_EXECUTIONS
-        return {
-            "tracked_runs": len(_GLOBAL_RUN_EXECUTIONS),
-        }
 
     name: str = "Databricks Jobs Manager"
     description: str = (
@@ -327,75 +267,9 @@ class DatabricksJobsTool(BaseTool):
                 f"❌ Failed to get API key from service: {api_service_error}"
             )
 
-    def reset_execution_state(self) -> str:
-        """Clear run tracking and action counts so runs can happen again."""
-
-        previous_runs = len(_GLOBAL_RUN_EXECUTIONS)
-        previous_counts = self._action_usage_counts.copy()
-
-        # Reset everything
-        self.current_usage_count = 0
-        _GLOBAL_RUN_EXECUTIONS.clear()
-        self._action_usage_counts = {action: 0 for action in self._action_limits.keys()}
-
-        logger.info(
-            f"[RESET_EXECUTION_STATE] Cleared {previous_runs} run executions, reset all usage counts"
-        )
-        return reset_report(previous_runs, previous_counts, self._action_limits)
-
     async def _get_auth_headers(self) -> Dict[str, str]:
         """Get authentication headers for API requests."""
-        auth_token = None
-        auth_method = "unknown"
-
-        # First priority: PAT token from API Keys Service or environment
-        if self._token:
-            logger.debug("🔐 Using PAT token authentication")
-            auth_token = self._token
-            auth_method = "pat_token"
-
-        # Second priority: Try to get token from API Keys Service at runtime
-        else:
-            logger.warning(
-                "🚨 No authentication token available, attempting runtime API key retrieval"
-            )
-            try:
-                # SECURITY: Runtime retrieval with group_id for multi-tenant isolation
-                runtime_token = await _lookup_databricks_token(self._group_id)
-
-                if runtime_token:
-                    logger.info(
-                        "✅ Successfully retrieved token from API Keys Service at runtime"
-                    )
-                    auth_token = runtime_token
-                    auth_method = "runtime_api_service"
-                else:
-                    logger.error("❌ No token found in API Keys Service at runtime")
-                    raise Exception(
-                        "🚨 AUTHENTICATION FAILURE: No authentication token available from any source (PAT, API service)"
-                    )
-
-            except Exception as e:
-                logger.error(f"❌ Runtime API key retrieval failed: {e}")
-                raise Exception(
-                    f"🚨 AUTHENTICATION FAILURE: Cannot get authentication token - {str(e)}"
-                ) from e
-
-        if not auth_token:
-            logger.error(
-                "🚨 CRITICAL: No authentication token available after all fallback attempts"
-            )
-            raise Exception(
-                "🚨 AUTHENTICATION FAILURE: No authentication token available"
-            )
-
-        logger.info(f"✅ Using authentication method: {auth_method}")
-
-        return {
-            "Authorization": f"Bearer {auth_token}",
-            "Content-Type": "application/json",
-            **get_user_agent_header(KasalProduct.JOBS),  # Kasal_jobs User-Agent
-        }
+        return await jobs_auth_headers(self._token, self._group_id)
 
     async def _make_api_call(
         self,
@@ -406,8 +280,6 @@ class DatabricksJobsTool(BaseTool):
         timeout: int = 30,
     ) -> Dict[str, Any]:
         """Call the Jobs REST API. Any failure, including HTTP status, raises."""
-        start_time = time.time()
-
         # The token is the group's PAT or the auth context's credential: only the
         # workspace it belongs to may receive it, never a configured host (M4).
         # The check runs before the URL is built, so the URL uses the checked host.
@@ -416,113 +288,13 @@ class DatabricksJobsTool(BaseTool):
             self._host_checked = True
         url, json_body = build_request_url(self._host, method, endpoint, data, params)
         headers = await self._get_auth_headers()
-
-        logger.info(f"🌐 Making {method} request to: {url}")
-        if json_body:
-            logger.debug(f"📤 Request payload: {json.dumps(json_body, indent=2)}")
-
-        async with aiohttp.ClientSession() as session:
-            try:
-                async with session.request(
-                    method=method,
-                    url=url,
-                    json=json_body,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                ) as response:
-                    return await self._read_response(response, start_time)
-
-            except asyncio.TimeoutError as exc:
-                api_time = time.time() - start_time
-                error_msg = f"API call timed out after {api_time:.3f}s"
-                logger.error(error_msg)
-                raise Exception(error_msg) from exc
-
-    async def _read_response(
-        self, response: aiohttp.ClientResponse, start_time: float
-    ) -> Dict[str, Any]:
-        """The decoded body of a 200 response; any other status raises."""
-        api_time = time.time() - start_time
-        response_text = await response.text()
-
-        logger.info(
-            f"📥 API call completed in {api_time:.3f}s with status {response.status}"
-        )
-
-        if response.status == 200:
-            try:
-                json_response: Dict[str, Any] = await response.json()
-                logger.info(
-                    f"✅ Successfully parsed JSON response ({len(response_text)} chars)"
-                )
-                return json_response
-            except json.JSONDecodeError as e:
-                logger.error(f"❌ Failed to parse JSON response: {e}")
-                logger.error(f"Raw response: {response_text[:500]}...")
-                raise Exception(f"Invalid JSON response: {e}") from e
-
-        # Log detailed error information
-        logger.error(f"❌ API call failed with status {response.status}")
-        logger.error(f"📄 Response headers: {dict(response.headers)}")
-        logger.error(f"📄 Response body: {response_text}")
-        log_auth_failure(response.status)
-
-        error_msg = f"API call failed with status {response.status}: {response_text}"
-        raise Exception(describe_error_body(error_msg, response_text))
-
-    def _limit_reached_message(self, action: str, action_limit: int) -> str:
-        logger.warning(
-            f"[ACTION_LIMIT] Action '{action}' has reached its limit of {action_limit} executions"
-        )
-        return limit_reached_text(
-            action, action_limit, self._action_usage_counts, self._action_limits
-        )
-
-    def _duplicate_run_message(
-        self, job_id: object, job_params: object
-    ) -> Optional[str]:
-        """The refusal for a run of the same job with the same parameters, if one ran."""
-        execution_key = _run_execution_key(job_id, job_params)
-        if execution_key not in _GLOBAL_RUN_EXECUTIONS:
-            return None
-        previous_run_id = _GLOBAL_RUN_EXECUTIONS[execution_key]
-        tracked_runs = DatabricksJobsTool.get_execution_stats()["tracked_runs"]
-        logger.warning(
-            f"[DUPLICATE_PREVENTION] Preventing duplicate run of job {job_id} - already executed with run_id: {previous_run_id}. Total tracked runs: {tracked_runs}"
-        )
-        return duplicate_run_text(job_id, previous_run_id, tracked_runs)
-
-    def _precheck(
-        self, action: str, job_id: object, job_params: object
-    ) -> Optional[str]:
-        """The message that stops ``action`` before it runs (its limit, or a repeat run)."""
-        action_limit = self._action_limits.get(action)
-        action_usage = self._action_usage_counts.get(action, 0)
-        if action_limit is not None and action_usage >= action_limit:
-            return self._limit_reached_message(action, action_limit)
-        if action == "run":
-            return self._duplicate_run_message(job_id, job_params)
-        return None
-
-    def _track_triggered_run(
-        self, job_id: object, job_params: object, result: str
-    ) -> str:
-        """Record a successful trigger so the same run cannot be repeated."""
-        if not (result and "Successfully triggered job" in result):
-            return result
-        run_id_match = re.search(r"Run ID: (\d+)", result)
-        if not run_id_match:
-            return result
-        new_run_id = run_id_match.group(1)
-        _GLOBAL_RUN_EXECUTIONS[_run_execution_key(job_id, job_params)] = new_run_id
-        self.current_usage_count += 1
-        self._action_usage_counts["run"] += 1
-        usage = self._action_usage_counts["run"]
-        logger.info(
-            f"[SINGLE_EXECUTION] Tracked successful run: job_id={job_id}, run_id={new_run_id}, action_usage={usage}, total_tracked_runs={len(_GLOBAL_RUN_EXECUTIONS)}"
-        )
-
-        return result + tracked_run_note(usage, self._action_limits.get("run"))
+        start_time = time.time()
+        try:
+            async with asyncio.timeout(timeout):
+                return await send_jobs_request(method, url, json_body, headers)
+        except TimeoutError as exc:
+            api_time = time.time() - start_time
+            raise JobsApiError(f"API call timed out after {api_time:.3f}s") from exc
 
     def _execute_action(
         self,
@@ -652,7 +424,7 @@ class DatabricksJobsTool(BaseTool):
                 return f"No jobs found{filter_msg} in workspace." + _partial_scan_note(
                     listing
                 )
-            return _listing_report(
+            return listing_report(
                 "list_jobs",
                 listing,
                 start_time,
@@ -690,7 +462,7 @@ class DatabricksJobsTool(BaseTool):
             user_info = f" created by {current_user}" if current_user else ""
             if not listing.jobs:
                 return f"No jobs found{user_info}." + _partial_scan_note(listing)
-            return _listing_report(
+            return listing_report(
                 "list_my_jobs",
                 listing,
                 start_time,
@@ -801,32 +573,6 @@ class DatabricksJobsTool(BaseTool):
             logger.error(f"[get_notebook] Error after {execution_time:.3f}s: {str(e)}")
             return f"Error getting notebook content: {str(e)}"
 
-    def _run_payload(
-        self, job_id: int, job_params: Optional[Union[Dict, List]]
-    ) -> Dict[str, Any]:
-        """The ``run-now`` body: dict parameters as one JSON string, lists as script args."""
-        payload: Dict[str, Any] = {"job_id": job_id}
-        if job_params:
-            # For Databricks API, we need to pass job_params as a single JSON string
-            # with key "job_params" to avoid malformed request errors
-            if isinstance(job_params, dict):
-                # Convert the entire dict to a JSON string and pass with single key
-                payload["job_parameters"] = {"job_params": json.dumps(job_params)}
-                logger.info(
-                    f"[run_job] Formatted parameters with single key 'job_params': {payload['job_parameters']}"
-                )
-            elif isinstance(job_params, list):
-                # For list parameters (Python script args), use python_params
-                payload["python_params"] = job_params
-                logger.info(f"[run_job] Using python_params for list: {job_params}")
-            else:
-                # Fallback: convert to string with single key
-                payload["job_parameters"] = {"job_params": str(job_params)}
-                logger.info(
-                    f"[run_job] Formatted other type as string with key 'job_params': {payload['job_parameters']}"
-                )
-        return payload
-
     async def _run_job(
         self, job_id: int, job_params: Optional[Union[Dict, List]] = None
     ) -> str:
@@ -838,7 +584,7 @@ class DatabricksJobsTool(BaseTool):
             response = await self._make_api_call(
                 "POST",
                 "/api/2.2/jobs/run-now",
-                self._run_payload(job_id, job_params),
+                run_now_payload(job_id, job_params),
             )
 
             run_id = response.get("run_id")

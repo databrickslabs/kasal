@@ -22,6 +22,7 @@ from src.core.llm.output_cap import output_cap
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses.binding import HarnessBinding
 from src.services.execution.run_timeout import flow_crew_kickoff_timeout
+from src.services.flow_builder.modules.flow_conditions import state_snapshot
 
 logger = LoggerManager.get_instance().flow
 
@@ -53,6 +54,38 @@ def flow_state(flow: object) -> Optional[FlowState]:
     """``flow.state`` when the flow has one to write to."""
     state = getattr(flow, "state", None)
     return state if isinstance(state, FlowState) else None
+
+
+def crew_inputs_from_state(flow: object) -> dict[str, object]:
+    """The flow's state, as inputs for a crew it is about to run.
+
+    The missing link between a flow receiving a value and that value MEANING
+    anything. A flow merges its inputs into state, but a crew interpolates
+    `{placeholders}` from the inputs passed to ITS kickoff — and both crew call
+    sites passed none. Observed on a real run: `topic="swiss news"` reached flow
+    state correctly, and the crew then executed a task that still read
+    "related to a specified {topic}" literally, searched for whatever its memory
+    suggested, and returned a raw tool payload.
+
+    ``id`` is dropped: it is the checkpoint handle, not something a task should
+    ever interpolate.
+
+    Best-effort — a flow with no state, or a state that is not a mapping, simply
+    passes nothing, exactly as before.
+    """
+    # `state_snapshot` takes the UNION of model_dump, __pydantic_extra__ and
+    # vars() rather than the first that works, and that difference is load
+    # bearing. Pydantic only routes an undeclared name into __pydantic_extra__
+    # when `getattr` RAISES; `items` is a live method on DictLikeState, so
+    # `state["items"] = [...]` — what merge_parsed_json writes whenever a crew
+    # emits a top-level JSON array — lands in plain __dict__ and model_dump
+    # never sees it. A crew interpolating `{items}` then got nothing.
+    snapshot: dict[str, object] = state_snapshot(getattr(flow, "state", None))
+    return {
+        key: value
+        for key, value in snapshot.items()
+        if key != "id"  # the checkpoint handle, never something a task reads
+    }
 
 
 def _role(agent: object) -> str:

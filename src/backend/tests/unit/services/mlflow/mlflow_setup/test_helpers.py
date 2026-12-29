@@ -7,9 +7,9 @@ from src.services.mlflow.mlflow_setup import (
     KASAL_TRACE_TABLE_PREFIX,
     MlflowSetupResult,
     _build_uc_trace_location,
-    _derive_trace_run_name,
     _try_import_mlflow,
 )
+from src.services.mlflow.session import trace_run_name as _derive_trace_run_name
 
 
 class TestDeriveTraceRunName:

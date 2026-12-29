@@ -14,7 +14,9 @@ from src.core.events.types import (
     CrewCheckpointRestoredEvent,
     TaskCheckpointRestoredEvent,
 )
-from src.services.flow_builder.modules.flow_methods import _emit_checkpoint_restored
+from src.services.flow_builder.conversation.reuse import (
+    emit_reused as _emit_checkpoint_restored,
+)
 
 
 class TestCrewCheckpointRestoredEvent:

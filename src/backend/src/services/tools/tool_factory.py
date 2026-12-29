@@ -1,8 +1,7 @@
 import asyncio
-import concurrent.futures
 import logging
 from collections.abc import Mapping
-from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, TypeVar, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from src.schemas.tool import (
     ToolResponse,
@@ -45,7 +44,13 @@ from src.services.tools.optional_tools import (  # tests patch these names here
 )
 from src.services.tools.scrape_website import ScrapeWebsiteTool
 from src.services.tools.serper_search import SerperDevTool
-from src.services.tools.tool_factory_utils.config_aliases import pick_alias
+from src.services.tools.tool_factory_utils.credentials import ToolCredentialsMixin
+from src.services.tools.tool_factory_utils.databricks_builders import (
+    build_agentbricks_tool,
+    build_genie_tool,
+    build_gmail_tool,
+    build_jobs_tool,
+)
 from src.services.tools.tool_factory_utils.execution_inputs import (
     apply_execution_inputs,
 )
@@ -63,7 +68,6 @@ from src.services.tools.tool_policies import (
     merge_tool_config_override,
     stamp_tool_policies,
 )
-from src.utils.auth_context import AuthContext
 from src.utils.auth_store import AuthStoreNotRegistered
 from src.utils.encryption_utils import (
     EncryptionUtils,
@@ -75,7 +79,6 @@ from src.utils.sensitive_data_utils import mask_sensitive_fields
 
 # Setup logger
 logger = logging.getLogger(__name__)
-_T = TypeVar("_T")
 
 # What create_tool returns: a tool, a list of tools (MCP / A2A fan-out), the
 # ``(True, [])`` MCPTool marker, or None when nothing could be built.
@@ -92,7 +95,7 @@ _TOOL_API_KEY_NAMES: Dict[str, str] = {
 }
 
 
-class ToolFactory:
+class ToolFactory(ToolCredentialsMixin):
     def __init__(
         self,
         config: Any,
@@ -169,96 +172,6 @@ class ToolFactory:
         # Initialize _initialized flag
         self._initialized = False
 
-    async def _validate_databricks_auth(self) -> tuple[bool, str]:
-        """
-        Validate that Databricks authentication is properly configured.
-
-        Returns:
-            Tuple of (is_valid, error_message)
-        """
-        try:
-            from src.utils.databricks_auth import get_auth_context
-
-            # Check for user token (OBO authentication)
-            if self.user_token:
-                logger.info(
-                    "[AUTH VALIDATION] User token available for OBO authentication"
-                )
-                return (True, "OBO authentication available")
-
-            # Check for unified auth
-            try:
-                auth = await get_auth_context()
-                if auth and (auth.token or auth.workspace_url):
-                    logger.info("[AUTH VALIDATION] Unified auth context available")
-                    return (True, "Unified authentication available")
-            except Exception as e:
-                logger.debug(f"[AUTH VALIDATION] Unified auth not available: {e}")
-
-            # Check for Databricks config in database
-            try:
-                from src.services.databricks.workspace.config_provider import (
-                    DatabricksConfigProvider,
-                )
-
-                group_id = (
-                    self.config.get("group_id", "default")
-                    if isinstance(self.config, dict)
-                    else "default"
-                )
-
-                # Via the provider, which takes group_id as a real argument. The
-                # hand-rolled version here called
-                # get_databricks_config(group_id=...) — a method that takes NO
-                # arguments — so it raised TypeError, the enclosing `try` swallowed
-                # it, and this check reported "no Databricks config found" for
-                # every workspace.
-                config = await DatabricksConfigProvider.get(group_id=group_id)
-
-                if config and config.workspace_url:
-                    # Check if we have any auth method configured
-                    has_auth = bool(
-                        config.api_key or config.client_id or config.oauth_enabled
-                    )
-                    if has_auth:
-                        logger.info(
-                            f"[AUTH VALIDATION] Databricks config found for group {group_id}"
-                        )
-                        return (True, "Database configuration available")
-                    else:
-                        logger.warning(
-                            "[AUTH VALIDATION] Databricks config exists but no auth method configured"
-                        )
-                        return (
-                            False,
-                            "No authentication method configured in database",
-                        )
-                else:
-                    logger.warning(
-                        f"[AUTH VALIDATION] No Databricks config found for group {group_id}"
-                    )
-                    return (
-                        False,
-                        f"No Databricks configuration for group {group_id}",
-                    )
-
-            except Exception as e:
-                logger.debug(f"[AUTH VALIDATION] Database config check failed: {e}")
-
-            # No authentication method available
-            error_msg = (
-                "No Databricks authentication method available. "
-                "Configure one of: user token (OBO), API key, or OAuth credentials"
-            )
-            logger.error(f"[AUTH VALIDATION] {error_msg}")
-            return (False, error_msg)
-
-        except Exception as e:
-            logger.error(
-                f"[AUTH VALIDATION] Error during validation: {e}", exc_info=True
-            )
-            return (False, f"Authentication validation error: {str(e)}")
-
     @classmethod
     async def create(
         cls,
@@ -297,41 +210,6 @@ class ToolFactory:
             except Exception as e:
                 logger.error(f"Error during async initialization: {e}")
                 raise
-
-    def _sync_load_available_tools(self) -> None:
-        """
-        Synchronous method to load available tools
-        This uses a new event loop - DO NOT CALL from inside an async context
-        """
-        try:
-            # Check if we're already in an event loop
-            try:
-                loop = asyncio.get_running_loop()
-                # If we're here, we're already in an event loop
-                logger.warning(
-                    "Already in event loop, using a workaround to load tools"
-                )
-                # Create a new thread to run a new event loop
-                import concurrent.futures
-
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(
-                        self._run_in_new_loop, self._load_available_tools_async
-                    )
-                    future.result()
-            except RuntimeError:
-                # No running event loop, safe to create a new one
-                loop = asyncio.new_event_loop()
-                try:
-                    asyncio.set_event_loop(loop)
-                    loop.run_until_complete(self._load_available_tools_async())
-                finally:
-                    loop.close()
-        except Exception as e:
-            logger.error(f"Error in _sync_load_available_tools: {str(e)}")
-            import traceback
-
-            logger.error(traceback.format_exc())
 
     async def _load_available_tools_async(self) -> None:
         """Load all available tools from the service asynchronously"""
@@ -513,17 +391,6 @@ class ToolFactory:
             logger.warning(f"Continuing without {key_name}")
             return None
 
-    def _run_in_new_loop(
-        self, async_func: Callable[..., Awaitable[_T]], *args: Any, **kwargs: Any
-    ) -> _T:
-        """Run an async function in a new event loop in a separate thread"""
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            return loop.run_until_complete(async_func(*args, **kwargs))
-        finally:
-            loop.close()
-
     def create_tool(
         self,
         tool_identifier: Union[str, int],
@@ -552,354 +419,16 @@ class ToolFactory:
         stamp_tool_policies(result, getattr(self, "_pending_policies", {}))
         return result
 
-    def _group_ids_for_tools(self) -> list:
-        """Which workspaces' configuration this factory may read.
-
-        Prefers the live request context over the config dict: the config is a
-        snapshot taken when a run was queued, and a tool built later must not
-        reach into a workspace on the strength of a stale value.
-        """
-        try:
-            from src.utils.user_context import UserContext
-
-            group_context = UserContext.get_group_context()
-            if group_context and group_context.group_ids:
-                return list(group_context.group_ids)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("No live group context; falling back to the config: %s", exc)
-
-        group_id = (self.config or {}).get("group_id")
-        return [group_id] if group_id else []
-
-    # ------------------------------------------------------------------
-    # Credentials and the workspace host, for the Databricks tools.
-    #
-    # Tools are built from sync code that may be inside a running loop. These
-    # bridges keep the behaviour the builders have always had: with a loop
-    # running, the coroutine runs on a worker thread, which starts with an EMPTY
-    # context (no UserContext token or group); without one, it runs here.
-    # ------------------------------------------------------------------
-
-    def _call_in_new_loop(
-        self, async_func: Callable[..., Awaitable[_T]], *args: object
-    ) -> _T:
-        """``async_func(*args)`` on a private event loop, from this sync code."""
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return self._run_in_new_loop(async_func, *args)
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            return pool.submit(self._run_in_new_loop, async_func, *args).result()
-
-    def _auth_context(self) -> Optional[AuthContext]:
-        """``get_auth_context()`` from this sync code: None when no credential is
-        configured. It catches its own failures; only AuthStoreNotRegistered
-        (a process that never registered the store) propagates, by design."""
-        from src.utils.databricks_auth import get_auth_context
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(get_auth_context())
-        with concurrent.futures.ThreadPoolExecutor() as pool:
-            return pool.submit(self._run_in_new_loop, get_auth_context).result()
-
     def _service_pat(self) -> Optional[str]:
         """The workspace's DATABRICKS_API_KEY from the API Keys service."""
         return self._call_in_new_loop(self._get_api_key_async, "DATABRICKS_API_KEY")
 
-    def _workspace_url_from_service(self, group_id: Optional[str]) -> Optional[str]:
-        """The workspace URL in THIS group's Databricks configuration, as
-        ``https://...``. Without a group there is none to read: the provider would
-        read the row with no group, which is another tenant's configuration."""
-        if not group_id:
-            logger.warning(
-                "No group_id - DATABRICKS_HOST not read from a Databricks configuration"
-            )
-            return None
-        from src.services.databricks.workspace.config_provider import (
-            DatabricksConfigProvider,
-        )
-
-        async def get_workspace_url() -> Optional[str]:
-            url = await DatabricksConfigProvider.workspace_url(group_id=group_id)
-            if not url:
-                return None
-            workspace_url = str(url).rstrip("/")
-            if not workspace_url.startswith("https://"):
-                workspace_url = f"https://{workspace_url}"
-            return workspace_url
-
-        databricks_host = self._call_in_new_loop(get_workspace_url)
-        if databricks_host:
-            logger.info(
-                "Retrieved DATABRICKS_HOST from DatabricksService: %s", databricks_host
-            )
-        else:
-            logger.warning("Could not retrieve DATABRICKS_HOST from DatabricksService")
-        return databricks_host
-
-    def _user_token_for(
-        self,
-        tool_config: Mapping[str, object],
-        tool_name: str,
-        *,
-        group_fallback: bool = True,
-    ) -> Optional[str]:
-        """The OBO token a tool runs with: its config's, the factory's, then the
-        request context's and (``group_fallback``) the group context's."""
-        configured = tool_config.get("user_token")
-        if isinstance(configured, str) and configured:
-            return configured
-        if self.user_token:
-            return self.user_token
-        from src.utils.user_context import UserContext
-
-        user_token = UserContext.get_user_token()
-        if user_token:
-            logger.info("Extracted user token for %s", tool_name)
-            return user_token
-        logger.warning("No user token found in context for %s", tool_name)
-        if not group_fallback:
-            return None
-        group_context = UserContext.get_group_context()
-        if group_context and group_context.access_token:
-            logger.info("Found user token in group context")
-            return group_context.access_token
-        logger.warning("No user token in group context either")
-        return None
-
-    def _group_id_for(self, tool_name: str) -> Optional[str]:
-        """The run's group from the factory config. A tool running in a CrewAI
-        thread has no UserContext, so PAT authentication needs it passed."""
-        if not isinstance(self.config, dict):
-            return None
-        group_id = self.config.get("group_id")
-        if group_id:
-            logger.info(
-                "Extracted group_id from factory config for %s: %s", tool_name, group_id
-            )
-        else:
-            logger.warning(
-                "No group_id in factory config - PAT authentication may fail for %s",
-                tool_name,
-            )
-        return group_id
-
     # ------------------------------------------------------------------
-    # One builder per tool that needs more than its configuration.
+    # One builder per tool that needs more than its configuration. The
+    # Databricks ones (Jobs, Genie, AgentBricks, Gmail) live in
+    # tool_factory_utils/databricks_builders; the credential plumbing they
+    # share in tool_factory_utils/credentials.
     # ------------------------------------------------------------------
-
-    def _build_jobs_tool(
-        self,
-        tool_class: _ToolCtor,
-        tool_config: Dict[str, object],
-        result_as_answer: bool,
-    ) -> BaseTool:
-        """DatabricksJobsTool. The Jobs API does NOT support OBO scopes: even with
-        a user token, its calls need a PAT."""
-        jobs_config = {**tool_config}
-        user_token = self._user_token_for(
-            tool_config, "DatabricksJobsTool", group_fallback=False
-        )
-        group_id = self._group_id_for("DatabricksJobsTool")
-
-        api_key = jobs_config.get("DATABRICKS_API_KEY", "")
-        auth = self._auth_context()
-        databricks_api_key = auth.token if auth else None
-        if not databricks_api_key and not api_key:
-            if self.api_keys_service is not None:
-                logger.info(
-                    "Using ApiKeysService to get DATABRICKS_API_KEY for DatabricksJobsTool"
-                )
-                databricks_api_key = self._service_pat()
-                if databricks_api_key:
-                    logger.info(
-                        "Retrieved DATABRICKS_API_KEY for DatabricksJobsTool from ApiKeysService"
-                    )
-            else:
-                logger.warning(
-                    "No ApiKeysService available - DatabricksJobsTool PAT lookup may fail"
-                )
-        final_api_key = api_key or databricks_api_key
-        if final_api_key:
-            jobs_config["DATABRICKS_API_KEY"] = final_api_key
-            logger.info("Injected DATABRICKS_API_KEY into DatabricksJobsTool config")
-
-        databricks_host = tool_config.get("DATABRICKS_HOST")
-        if not databricks_host:
-            auth = self._auth_context()
-            databricks_host = auth.workspace_url if auth else None
-            if not databricks_host:
-                databricks_host = self._workspace_url_from_service(group_id)
-                if databricks_host:
-                    jobs_config["DATABRICKS_HOST"] = databricks_host
-
-        logger.info(
-            "Creating DatabricksJobsTool with tool_config: %s",
-            mask_sensitive_fields(jobs_config),
-        )
-        return tool_class(
-            databricks_host=databricks_host,
-            tool_config=jobs_config,
-            user_token=user_token,
-            group_id=group_id,
-            result_as_answer=result_as_answer,
-        )
-
-    def _genie_pat(self, tool_config: Mapping[str, object]) -> object:
-        """The PAT GenieTool runs with when there is no OBO token: its config's
-        ``api_key``, the unified auth token, else the workspace's stored key."""
-        api_key = tool_config.get("api_key", "")
-        auth = self._auth_context()
-        databricks_api_key = auth.token if auth else None
-        if databricks_api_key or api_key:
-            return api_key or databricks_api_key
-        if self.api_keys_service is not None:
-            logger.info("Using ApiKeysService to get DATABRICKS_API_KEY")
-            return self._service_pat()
-        logger.warning("DATABRICKS_API_KEY not found via service")
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return self._get_api_key("DATABRICKS_API_KEY")
-        return self._service_pat()
-
-    def _build_genie_tool(
-        self,
-        tool_class: _ToolCtor,
-        tool_config: Dict[str, object],
-        tool_config_override: Optional[Dict[str, object]],
-        result_as_answer: bool,
-    ) -> BaseTool:
-        """GenieTool: OBO when there is a user token, else a PAT; and its space."""
-        logger.info("GenieTool raw tool_config: %s", mask_sensitive_fields(tool_config))
-        logger.info(
-            "GenieTool tool_config_override: %s",
-            mask_sensitive_fields(tool_config_override or {}),
-        )
-        genie_tool_config = {**tool_config}
-        group_id = self._group_id_for("GenieTool")
-        user_token = self._user_token_for(tool_config, "GenieTool")
-
-        # Without a user token (OAuth in Databricks Apps), a PAT
-        if not user_token:
-            final_api_key = self._genie_pat(tool_config)
-            if final_api_key:
-                genie_tool_config["DATABRICKS_API_KEY"] = final_api_key
-
-        if "DATABRICKS_HOST" in tool_config:
-            genie_tool_config["DATABRICKS_HOST"] = tool_config["DATABRICKS_HOST"]
-            logger.info(
-                "Using DATABRICKS_HOST from config: %s", tool_config["DATABRICKS_HOST"]
-            )
-        else:
-            auth = self._auth_context()
-            databricks_host = auth.workspace_url if auth else None
-            if databricks_host:
-                genie_tool_config["DATABRICKS_HOST"] = databricks_host
-                logger.info(
-                    "Using DATABRICKS_HOST from unified auth: %s", databricks_host
-                )
-            else:
-                logger.info(
-                    "DATABRICKS_HOST not in config or environment - GenieTool will auto-detect if in Databricks Apps"
-                )
-
-        found, space_id = pick_alias(
-            tool_config_override, tool_config, ("spaceId", "space_id")
-        )
-        if found:
-            genie_tool_config["spaceId"] = space_id
-
-        logger.info(
-            "Creating GenieTool with config, OBO: %s, group_id: %s",
-            bool(user_token),
-            group_id,
-        )
-        logger.info(
-            "GenieTool config being passed: %s",
-            mask_sensitive_fields(genie_tool_config),
-        )
-        return tool_class(
-            tool_config=genie_tool_config,
-            tool_id=tool_config.get("tool_id", None),
-            token_required=False,
-            user_token=user_token,
-            group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
-            result_as_answer=result_as_answer,
-        )
-
-    def _build_agentbricks_tool(
-        self,
-        tool_class: _ToolCtor,
-        tool_config: Dict[str, object],
-        tool_config_override: Optional[Dict[str, object]],
-        result_as_answer: bool,
-    ) -> BaseTool:
-        """AgentBricksTool: OBO with a group fallback, and its serving endpoint."""
-        logger.info(
-            "AgentBricksTool raw tool_config: %s", mask_sensitive_fields(tool_config)
-        )
-        logger.info(
-            "AgentBricksTool tool_config_override: %s",
-            mask_sensitive_fields(tool_config_override or {}),
-        )
-        agentbricks_tool_config = {**tool_config}
-        group_id = self._group_id_for("AgentBricksTool")
-        user_token = self._user_token_for(tool_config, "AgentBricksTool")
-
-        found, endpoint_name = pick_alias(
-            tool_config_override, tool_config, ("endpointName", "endpoint_name")
-        )
-        if found:
-            agentbricks_tool_config["endpointName"] = endpoint_name
-
-        logger.info(
-            "Creating AgentBricksTool with config, OBO: %s, group_id: %s",
-            bool(user_token),
-            group_id,
-        )
-        logger.info(
-            "AgentBricksTool config being passed: %s",
-            mask_sensitive_fields(agentbricks_tool_config),
-        )
-        return tool_class(
-            tool_config=agentbricks_tool_config,
-            tool_id=tool_config.get("tool_id", None),
-            token_required=False,
-            user_token=user_token,
-            group_id=group_id,  # CRITICAL: Pass group_id for PAT authentication
-            result_as_answer=result_as_answer,
-        )
-
-    def _build_gmail_tool(
-        self,
-        tool_class: _ToolCtor,
-        tool_config: Dict[str, object],
-        tool_config_override: Optional[Dict[str, object]],
-        result_as_answer: bool,
-    ) -> BaseTool:
-        """Gmail via the UC connections proxy. STRICTLY OBO: the proxy resolves the
-        Google account from the calling identity, and Kasal's PAT/SPN credentials
-        are group-SHARED, so a fallback would map every caller in a group to one
-        mailbox. The tool refuses to run without the per-user OBO token."""
-        from src.utils.user_context import UserContext
-
-        gmail_context = UserContext.get_group_context()
-        personal_group_id = getattr(
-            getattr(gmail_context, "current_user", None), "personal_group_id", None
-        )
-        factory_config = self.config if isinstance(self.config, dict) else {}
-        return tool_class(
-            tool_config={**tool_config, **(tool_config_override or {})},
-            personal_group_id=personal_group_id,
-            tool_id=tool_config.get("tool_id", None),
-            user_token=self._user_token_for(tool_config, "Gmail"),
-            group_id=factory_config.get("group_id"),
-            user_email=factory_config.get("user_email"),
-            result_as_answer=result_as_answer,
-        )
 
     def _build_knowledge_search_tool(
         self, tool_config: Dict[str, object]
@@ -923,6 +452,8 @@ class ToolFactory:
                     "[TOOL_FACTORY] Databricks authentication validated: %s",
                     auth_message,
                 )
+        except AuthStoreNotRegistered:
+            raise  # fail closed: never build as if no credential existed
         except Exception as e:
             logger.error(
                 "[TOOL_FACTORY] Error validating Databricks auth: %s", e, exc_info=True
@@ -933,14 +464,15 @@ class ToolFactory:
 
         # Tool-specific config first (file_paths, agent_id from task
         # tool_configs), then the run's identity, which no config replaces.
+        factory_config = self.config if isinstance(self.config, Mapping) else {}
         tool_args = {
             **(tool_config if isinstance(tool_config, dict) else {}),
-            "group_id": self.config.get("group_id", "default"),
+            "group_id": factory_config.get("group_id", "default"),
             # DO NOT PASS execution_id - we want to search all documents!
             "user_token": self.user_token,
             # Per-user isolation where the engine sets user_email (crew runs);
             # chat and flow leave it unset and search the whole group.
-            "user_email": self.config.get("user_email"),
+            "user_email": factory_config.get("user_email"),
         }
         # Keys only: tool_args carries the user's token (audit H6/N4).
         logger.debug(
@@ -1020,18 +552,18 @@ class ToolFactory:
                 tool_name, tool_class, tool_config, result_as_answer
             )
         if tool_name == "DatabricksJobsTool":
-            return self._build_jobs_tool(tool_class, tool_config, result_as_answer)
+            return build_jobs_tool(self, tool_class, tool_config, result_as_answer)
         if tool_name == "GenieTool":
-            return self._build_genie_tool(
-                tool_class, tool_config, tool_config_override, result_as_answer
+            return build_genie_tool(
+                self, tool_class, tool_config, tool_config_override, result_as_answer
             )
         if tool_name in ("Gmail", "GmailTool"):
-            return self._build_gmail_tool(
-                tool_class, tool_config, tool_config_override, result_as_answer
+            return build_gmail_tool(
+                self, tool_class, tool_config, tool_config_override, result_as_answer
             )
         if tool_name == "AgentBricksTool":
-            return self._build_agentbricks_tool(
-                tool_class, tool_config, tool_config_override, result_as_answer
+            return build_agentbricks_tool(
+                self, tool_class, tool_config, tool_config_override, result_as_answer
             )
         if tool_name == "DatabricksKnowledgeSearchTool":
             return self._build_knowledge_search_tool(tool_config)

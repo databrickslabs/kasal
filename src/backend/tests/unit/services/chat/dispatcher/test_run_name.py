@@ -41,7 +41,7 @@ class TestDispatchStreamingCrewAndToolResolution:
         )
 
         with patch(
-            "src.services.chat.dispatcher.asyncio.create_task"
+            "src.services.generation.crew.dispatch.asyncio.create_task"
         ) as mock_create_task:
             await svc.dispatch(request)
 
@@ -71,7 +71,7 @@ class TestDispatchStreamingCrewAndToolResolution:
             message="build a team", model="test-model", tools=["tool1"]
         )
 
-        with patch("src.services.chat.dispatcher.asyncio.create_task"):
+        with patch("src.services.generation.crew.dispatch.asyncio.create_task"):
             result = await svc.dispatch(request)
 
         gen = result["generation_result"]
@@ -104,7 +104,7 @@ class TestDispatchStreamingCrewAndToolResolution:
 
         request = DispatcherRequest(message="build a team", model="m", tools=[])
 
-        with patch("src.services.chat.dispatcher.asyncio.create_task"):
+        with patch("src.services.generation.crew.dispatch.asyncio.create_task"):
             with patch(
                 "src.services.tools.tool_service.ToolService",
                 return_value=mock_tool_svc_instance,
@@ -142,7 +142,7 @@ class TestDispatchStreamingCrewAndToolResolution:
 
         request = DispatcherRequest(message="build a team", model="m", tools=[])
 
-        with patch("src.services.chat.dispatcher.asyncio.create_task"):
+        with patch("src.services.generation.crew.dispatch.asyncio.create_task"):
             with patch(
                 "src.services.tools.tool_service.ToolService",
                 return_value=mock_tool_svc_instance,
@@ -179,7 +179,7 @@ class TestDispatchStreamingCrewAndToolResolution:
             message="build a team", model="m", tools=["UserTool1", "UserTool2"]
         )
 
-        with patch("src.services.chat.dispatcher.asyncio.create_task"):
+        with patch("src.services.generation.crew.dispatch.asyncio.create_task"):
             with patch(
                 "src.services.tools.tool_service.ToolService",
                 return_value=mock_tool_svc,

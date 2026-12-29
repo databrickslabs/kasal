@@ -73,9 +73,11 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
 5. **Composer prompt** — `backend/src/services/a2ui/compose.py`:
    - Add a routing line to **rule 5** (surfaceKind + root component selection) and/or the
      special-components block (**rule 11**) telling the model when/how to emit it.
-   - Add trigger words to `RICH_INTENT` (so a chat request even *invokes* the composer).
-   - Add to `DELIVERABLE_KEYWORDS` if it's its own deliverable (order matters — specific
-     multi-word keys before bare ones, e.g. `network graph` before a bare `graph`).
+   - In `backend/src/services/a2ui/request_intent.py` (vendored beside `compose.py`, which
+     re-exports both): add trigger words to `RICH_INTENT` (so a chat request even *invokes*
+     the composer), and add to `DELIVERABLE_KEYWORDS` if it's its own deliverable (order
+     matters — specific multi-word keys before bare ones, e.g. `network graph` before a
+     bare `graph`).
 6. **Prose gate** — `backend/src/services/a2ui/stream.py`: add the component to
    `DATA_COMPONENTS` (runner.py imports it as `_DATA_COMPONENTS`) if it's a genuine
    deliverable (chart/table/diagram/gallery/map), or its `dashboard`/`document` surface will
@@ -93,7 +95,7 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
      inherits the dashboard/document palette).
 9. **New surfaceKind ONLY** (skip if it's a component): `catalog.json` `surfaceKinds`,
    `A2uiSurface.tsx` `SURFACE_TO_DELIVERABLE` (+ token-vs-deck theming set), the export
-   `frontend/src/App.tsx` `RICH` set (`test_a2ui_rich_surface_kinds_cover_live_renderer` guards it), and
+   `frontend/src/components/RichSurface.tsx` `RICH` set (`test_a2ui_rich_surface_kinds_cover_live_renderer` guards it), and
    `surfaceAdapter.ts` maps.
 10. **Exported app — RE-VENDOR (do not forget):** the exported Databricks App ships its OWN
     byte-identical copy of the renderer.
@@ -101,14 +103,18 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
       the same relative path (e.g. `components/data.tsx`), to
       `backend/src/services/export/templates/databricks_app/frontend/src/a2ui/`.
       `test_vendor_in_sync_with_frontend_source`
-      (`tests/unit/services/export/test_databricks_app_exporter.py`) fails until you do.
-    - `catalog.json` and `compose.py` are copied **live** at export time — no vendoring.
+      (`tests/unit/services/export/databricks_app_exporter/test_vendored_copies.py`) fails until you do.
+    - `catalog.json`, `compose.py` and its stdlib-only siblings (the list in
+      `backend/src/services/a2ui/portable.py::PORTABLE_MODULES`) are copied **live** at export
+      time — no vendoring. A new sibling module of `compose.py`/`stream.py` goes in that list,
+      or the export ships a composer that cannot import it; `test_compose_portability.py`
+      holds every listed module to stdlib-only imports.
     - Export parity (kept in sync with Kasal chat — preserve when editing the template):
-      the double-render dedup (`frontend/src/App.tsx` shows the surface XOR the text bubble — the
+      the double-render dedup (`frontend/src/components/Thread.tsx` shows the surface XOR the text bubble — the
       exported app does NOT stream, so the reader never sees the text first and the plain
       XOR stays correct there; this is the one place the two intentionally differ), the prose
       gate (`agent.py::_schedule_a2ui` drops prose-only dashboard/document surfaces via
-      `_a2ui_has_data_component`), and palette-by-root-component (`frontend/src/App.tsx`
+      `_a2ui_has_data_component`), and palette-by-root-component (`frontend/src/lib/surfaceThemes.ts`
       `ROOT_COMPONENT_TO_DELIVERABLE` / `deliverableForSurface`).
     - See memory `a2ui-renderer-vendored-copy`.
 11. **Tests:**
@@ -127,7 +133,10 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
 |---|---|
 | Component renderers | `frontend/src/shared/a2ui/components/` (by concern; `index.ts` re-exports) |
 | Registry (name→renderer) | `frontend/src/shared/a2ui/componentRegistry.ts` |
-| Composer + prompt + intent + deliverable keywords | `backend/src/services/a2ui/compose.py` |
+| Composer + prompt | `backend/src/services/a2ui/compose.py` |
+| Request intent + deliverable keywords (`RICH_INTENT`, `DELIVERABLE_KEYWORDS`) | `backend/src/services/a2ui/request_intent.py` |
+| Surface validation + repair (catalog check, quiz quality, theme, tables) | `backend/src/services/a2ui/surface_checks.py` |
+| Modules vendored into the exported app | `backend/src/services/a2ui/portable.py` |
 | Catalog (what the model may emit) | `backend/src/services/a2ui/catalog.json` |
 | Prose gate / `{text,a2ui}` envelope build | `backend/src/services/a2ui/runner.py` (`DATA_COMPONENTS` lives in `stream.py`) |
 | Legacy parse + component/deliverable maps | `frontend/src/features/chat/utils/surfaceAdapter.ts` |
@@ -135,4 +144,4 @@ Do ALL that apply. Frontend paths are under `src/frontend/src`; backend under
 | Palette resolution + root→deliverable | `frontend/src/features/chat/components/Chat/A2uiSurface.tsx` |
 | Text/surface dedup on completion | `frontend/src/features/chat/store/executionStore.ts` |
 | Exported-app vendored renderer | `backend/src/services/export/templates/databricks_app/frontend/src/a2ui/` |
-| Exported-app composition / rendering | `…/templates/databricks_app/agent_server/agent.py`, `…/templates/databricks_app/frontend/src/App.tsx` |
+| Exported-app composition / rendering | `…/templates/databricks_app/agent_server/agent.py`, `…/templates/databricks_app/frontend/src/components/RichSurface.tsx` (+ `lib/surfaceThemes.ts`, `components/Thread.tsx`) |

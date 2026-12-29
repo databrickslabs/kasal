@@ -218,7 +218,7 @@ class TestStopRuns:
         """The run log writes need the database, so the drain comes before the engines close."""
         import logging
 
-        from src import main
+        from src.lifespan import shutdown
         from src.services.agent_builder import process_executor as crew_module
         from src.services.execution import run_shutdown
         from src.services.flow_builder import process_executor as flow_module
@@ -256,7 +256,7 @@ class TestStopRuns:
         monkeypatch.setattr(crew_module, "process_crew_executor", FakeExecutor("crew"))
         monkeypatch.setattr(flow_module, "process_flow_executor", FakeExecutor("flow"))
 
-        await main._stop_runs(logging.getLogger("test.stop_runs"), [None, None])
+        await shutdown.stop_runs(logging.getLogger("test.stop_runs"), [None, None])
 
         # The writer and the pollers finish before the engines close (after this).
         assert order == [

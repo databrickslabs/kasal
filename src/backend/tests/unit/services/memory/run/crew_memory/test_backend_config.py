@@ -125,7 +125,7 @@ class TestCreateMemoryBackends:
         }
 
         with patch(
-            "src.services.memory.run.crew_memory.MemoryBackendFactory.create_unified_storage",
+            "src.services.memory.run.unified_storage.MemoryBackendFactory.create_unified_storage",
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ) as mock_factory:
@@ -150,7 +150,7 @@ class TestCreateMemoryBackends:
         }
 
         with patch(
-            "src.services.memory.run.crew_memory.MemoryBackendFactory.create_unified_storage",
+            "src.services.memory.run.unified_storage.MemoryBackendFactory.create_unified_storage",
             new_callable=AsyncMock,
             return_value=MagicMock(),
         ) as mock_factory:
@@ -173,7 +173,7 @@ class TestCreateMemoryBackends:
         }
 
         with patch(
-            "src.services.memory.run.crew_memory.MemoryBackendFactory.create_unified_storage",
+            "src.services.memory.run.unified_storage.MemoryBackendFactory.create_unified_storage",
             new_callable=AsyncMock,
             return_value=None,  # DEFAULT backend returns None
         ) as mock_factory:

@@ -21,7 +21,7 @@ from tests.unit.route_utils import route_paths
 
 class TestLocalDevAuthMiddleware:
     def _make_middleware(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         inner_app = AsyncMock()
         return LocalDevAuthMiddleware(inner_app, enabled=True), inner_app
@@ -73,7 +73,7 @@ class TestLocalDevAuthMiddleware:
 
 class TestSecurityHeadersMiddleware:
     def _make_middleware(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         async def inner_app(scope, receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": []})
@@ -104,7 +104,7 @@ class TestSecurityHeadersMiddleware:
 
     @pytest.mark.asyncio
     async def test_passes_through_non_http_scope(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         inner_called = []
 
@@ -123,8 +123,8 @@ class TestSecurityHeadersMiddleware:
 class TestKasalErrorHandler:
     @pytest.mark.asyncio
     async def test_kasal_error_returns_correct_status(self):
+        from src.core.exception_handlers import kasal_error_handler
         from src.core.exceptions import KasalError
-        from src.main import kasal_error_handler
 
         exc = KasalError(detail="test error", status_code=422)
         mock_request = MagicMock()
@@ -135,8 +135,8 @@ class TestKasalErrorHandler:
 
     @pytest.mark.asyncio
     async def test_kasal_not_found_error(self):
+        from src.core.exception_handlers import kasal_error_handler
         from src.core.exceptions import NotFoundError
-        from src.main import kasal_error_handler
 
         exc = NotFoundError(detail="not found")
         mock_request = MagicMock()
@@ -150,8 +150,8 @@ class TestKasalErrorHandler:
 )
 async def test_kasal_error_log_level_follows_the_status(caplog, status_code, level):
     """A 4xx was logged at ERROR, so every client mistake read as a server fault."""
+    from src.core.exception_handlers import kasal_error_handler
     from src.core.exceptions import KasalError
-    from src.main import kasal_error_handler
 
     with caplog.at_level("INFO"):
         await kasal_error_handler(
@@ -164,7 +164,7 @@ async def test_kasal_error_log_level_follows_the_status(caplog, status_code, lev
 class TestValueErrorHandler:
     @pytest.mark.asyncio
     async def test_value_error_returns_400(self):
-        from src.main import value_error_handler
+        from src.core.exception_handlers import value_error_handler
 
         exc = ValueError("bad input value")
         mock_request = MagicMock()
@@ -177,7 +177,7 @@ class TestValueErrorHandler:
 class TestGenericErrorHandler:
     @pytest.mark.asyncio
     async def test_generic_error_returns_500(self):
-        from src.main import generic_error_handler
+        from src.core.exception_handlers import generic_error_handler
 
         exc = RuntimeError("unexpected error")
         mock_request = MagicMock()
@@ -255,7 +255,7 @@ class TestAdditionalHandlers:
         try:
             TestModel(name=123, age="not-a-number")
         except ValidationError as exc:
-            from src.main import pydantic_validation_handler
+            from src.core.exception_handlers import pydantic_validation_handler
 
             mock_request = MagicMock()
             response = await pydantic_validation_handler(mock_request, exc)
@@ -268,7 +268,7 @@ class TestAdditionalHandlers:
         """Test SQLAlchemy IntegrityError returns 409."""
         from sqlalchemy.exc import IntegrityError
 
-        from src.main import integrity_error_handler
+        from src.core.exception_handlers import integrity_error_handler
 
         exc = IntegrityError("INSERT", {}, Exception("UNIQUE constraint"))
         mock_request = MagicMock()

@@ -8,6 +8,10 @@ timestamps          epoch-millisecond timestamps as the API reports them
 job_formatting      job lists, job details and recent runs as text
 notebook_analysis   notebook source: parameter lines and guidance
 run_formatting      run status, monitoring hints, run output and trigger replies
+client              one REST call: its headers, the request, the decoded reply
+run_request         the ``run-now`` body (triggering an existing job only)
+run_control         per-action usage limits and the duplicate-run guard
+tracking            the text of those limits, refusals and resets
 """
 
 from src.services.tools.databricks_jobs_utils.listing import (

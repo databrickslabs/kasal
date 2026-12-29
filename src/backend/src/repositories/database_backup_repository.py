@@ -4,7 +4,9 @@ Database Backup Repository for handling backup operations with Databricks volume
 The class lives here because callers and tests import it from this path and
 patch ``DatabricksVolumeRepository`` in this module. The work it delegates is in
 the ``database_backup`` package: the SQL dump, the SQLite export, the SQLite and
-PostgreSQL restores, and the database info readers.
+PostgreSQL restores, and the database info readers. It inherits the listing,
+deletion and rotation of the backup files already in a volume from
+``database_backup.stored_backups``.
 
 The broad ``except`` blocks stay in this module on purpose: each one is the
 point where a failed backup or restore is turned into a result for the caller.
@@ -41,6 +43,7 @@ from src.repositories.database_backup.sqlite_restore import (
     read_system_admin,
     validate_sqlite_file,
 )
+from src.repositories.database_backup.stored_backups import StoredBackups
 from src.repositories.databricks_volume_repository import DatabricksVolumeRepository
 from src.utils.sql_backup_format import BackupFormatError, restore_statements
 from src.utils.sql_identifiers import SAFE_IDENTIFIER_RE, validate_identifier
@@ -48,7 +51,7 @@ from src.utils.sql_identifiers import SAFE_IDENTIFIER_RE, validate_identifier
 logger = LoggerManager.get_instance().system
 
 
-class DatabaseBackupRepository:
+class DatabaseBackupRepository(StoredBackups):
     """Repository for database backup operations with Databricks Unity Catalog volumes."""
 
     # Valid SQL identifiers (alphanumeric and underscores only): the shared rule.
@@ -614,185 +617,6 @@ class DatabaseBackupRepository:
             "database_type": "postgres",
             "restored_tables": restored_tables,
         }
-
-    async def list_backups(
-        self, catalog: str, schema: str, volume_name: str, prefix: str = "kasal_backup_"
-    ) -> List[Dict[str, Any]]:
-        """
-        List all backup files in a Databricks volume.
-
-        Args:
-            catalog: Unity Catalog name
-            schema: Schema name
-            volume_name: Volume name
-            prefix: Filename prefix to filter backups
-
-        Returns:
-            List of backup file information
-        """
-        try:
-            # List volume contents using API
-            list_result = await self.volume_repo.list_volume_contents(
-                catalog=catalog, schema=schema, volume_name=volume_name
-            )
-
-            if not list_result["success"]:
-                logger.warning(
-                    f"Failed to list volume contents: {list_result.get('error')}"
-                )
-                return []
-
-            backups = []
-            for file_info in list_result.get("files", []):
-                filename = file_info.get("name", "")
-
-                # Filter for backup files
-                if (
-                    filename.startswith(prefix)
-                    and (
-                        filename.endswith(".db")
-                        or filename.endswith(".json")
-                        or filename.endswith(".sql")
-                    )
-                    and not file_info.get("is_directory", False)
-                ):
-
-                    # Determine backup type
-                    backup_type = "unknown"
-                    if filename.endswith(".db"):
-                        backup_type = "sqlite"
-                    elif filename.endswith(".json"):
-                        backup_type = "postgres_json"
-                    elif filename.endswith(".sql"):
-                        backup_type = "postgres_sql"
-
-                    # Try to extract timestamp from filename
-                    try:
-                        timestamp_str = filename.replace(prefix, "").split(".")[0]
-                        created_time = datetime.strptime(timestamp_str, "%Y%m%d_%H%M%S")
-                    except Exception:
-                        # Use modification time if available
-                        mod_time = file_info.get("modification_time")
-                        created_time = (
-                            datetime.fromtimestamp(mod_time / 1000)
-                            if mod_time
-                            else datetime.now()
-                        )
-
-                    backups.append(
-                        {
-                            "filename": filename,
-                            "path": file_info.get("path"),
-                            "size": file_info.get("file_size", 0),
-                            "created_at": created_time,
-                            "backup_type": backup_type,
-                        }
-                    )
-
-            # Sort by creation time, most recent first
-            backups.sort(key=lambda x: x["created_at"], reverse=True)
-
-            return backups
-
-        except Exception as e:
-            logger.error(f"Error listing backups: {e}")
-            return []
-
-    async def delete_backup(
-        self, catalog: str, schema: str, volume_name: str, backup_filename: str
-    ) -> Dict[str, Any]:
-        """
-        Delete a backup file from Databricks volume.
-
-        Args:
-            catalog: Unity Catalog name
-            schema: Schema name
-            volume_name: Volume name
-            backup_filename: Name of the backup file to delete
-
-        Returns:
-            Deletion result
-        """
-        try:
-            # Validate filename to prevent issues
-            if (
-                ".." in backup_filename
-                or "/" in backup_filename
-                or "\\" in backup_filename
-            ):
-                return {"success": False, "error": "Invalid backup filename"}
-
-            # Delete from volume using API
-            delete_result = await self.volume_repo.delete_volume_file(
-                catalog=catalog,
-                schema=schema,
-                volume_name=volume_name,
-                file_name=backup_filename,
-            )
-
-            if delete_result["success"]:
-                logger.info(f"Deleted backup: {backup_filename}")
-
-            return delete_result
-
-        except Exception as e:
-            logger.error(f"Error deleting backup: {e}")
-            return {"success": False, "error": str(e)}
-
-    async def cleanup_old_backups(
-        self,
-        catalog: str,
-        schema: str,
-        volume_name: str,
-        keep_count: int = 5,
-        prefix: str = "kasal_backup_",
-    ) -> Dict[str, Any]:
-        """
-        Clean up old backup files in volume, keeping only the most recent ones.
-
-        Args:
-            catalog: Unity Catalog name
-            schema: Schema name
-            volume_name: Volume name
-            keep_count: Number of recent backups to keep
-            prefix: Filename prefix to filter backups
-
-        Returns:
-            Cleanup result with list of deleted files
-        """
-        try:
-            backups = await self.list_backups(catalog, schema, volume_name, prefix)
-
-            if len(backups) <= keep_count:
-                return {
-                    "success": True,
-                    "deleted": [],
-                    "message": f"No cleanup needed, only {len(backups)} backups exist",
-                }
-
-            # Delete older backups
-            deleted = []
-            for backup in backups[keep_count:]:
-                result = await self.delete_backup(
-                    catalog=catalog,
-                    schema=schema,
-                    volume_name=volume_name,
-                    backup_filename=backup["filename"],
-                )
-                if result["success"]:
-                    deleted.append(backup["filename"])
-
-            logger.info(f"Cleaned up {len(deleted)} old backups")
-
-            return {
-                "success": True,
-                "deleted": deleted,
-                "message": f"Deleted {len(deleted)} old backups",
-            }
-
-        except Exception as e:
-            logger.error(f"Error cleaning up old backups: {e}")
-            return {"success": False, "error": str(e)}
 
     def _info_db_type(
         self, db_path: Optional[str], session: Optional[AsyncSession]

@@ -63,7 +63,7 @@ Pulls the model out of Power BI via REST / the scan API.
 | Report → measure references | `powerbi_report_references_tool.py` | tool-78 |
 
 **`report_id` is the key quality lever.** When a `report_id` is supplied (or
-auto-discovered — `pipeline_config_generator_tool.py::discover_report_id`), the
+auto-discovered — `services/powerbi/report_discovery.py::discover_report_id`), the
 extractor resolves each measure to its **full DAX body** instead of a bare
 column reference. This single input is what moves measure output from
 "bare-column stub" to "full-DAX translation." Auth setup is in
@@ -117,7 +117,8 @@ full config schema.
 
 `uc_metric_view_generator_tool.py` (tool 86) drives
 `metric_view_utils/pipeline.py::MetricViewPipeline.run()`, which orchestrates
-every module in `metric_view_utils/`. Phases (see `pipeline.py`):
+every module in `metric_view_utils/`. Phases (see `pipeline.py`; the table-collection
+phases are in `pipeline_tables.py`):
 
 - **Phase 1** — process each table: parse its M source, translate its measures,
   build the spec.
@@ -250,10 +251,10 @@ Unity Catalog. The Genie-facing config is assembled by
 | You want to… | Go to |
 |--------------|-------|
 | Understand a single tool | `tool-NN-*.md` in this folder |
-| Change how a DAX pattern translates | `skills/dax/PATTERNS.md` (corpus) or `dax_translator.py` (fast-path) |
+| Change how a DAX pattern translates | `skills/dax/PATTERNS.md` (corpus) or `dax_translator.py` (fast-path; aggregate, filter and DIVIDE patterns in `dax_aggregate_patterns.py`) |
 | Add an "honest skip" for an unsupported DAX function | `skills/dax/UNSUPPORTED.md` |
 | Change M-source classification / skip reasons | `mquery_parser.py::classify_mquery_source` |
-| Trace why a table produced no view | `report_emitter.py` "Tables not emitted" + `pipeline.py::_skip_stat` |
+| Trace why a table produced no view | `report_emitter.py` "Tables not emitted" + `pipeline_tables.py::skip_stat` |
 | Fix the config→UCMV handoff (0 views) | `pipeline_config_generator_tool.py` `_build_ucmv_measures` / `_build_ucmv_mquery` |
 | Understand measure quality vs `report_id` | Stage 1 above + [ucmv-migration-guide.md](./ucmv-migration-guide.md) |
 

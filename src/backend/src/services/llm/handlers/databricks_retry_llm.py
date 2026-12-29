@@ -4,7 +4,8 @@ Adds what those endpoints need on the path requests actually take: retry with
 backoff (longer for rate limits), a retry on an empty or placeholder answer,
 token refresh on an auth error, and model fallback (``databricks_fallback``).
 Requests are shaped first by ``databricks_payload``; errors are classified by
-``databricks_errors``. Retry waits are traced as ``kasal.llm.retry`` spans.
+``databricks_errors``. Retry waits are traced as ``kasal.llm.retry`` spans
+(``databricks_retry_trace``).
 """
 
 import logging
@@ -41,12 +42,20 @@ from src.services.llm.handlers.databricks_fallback import (
 )
 from src.services.llm.handlers.databricks_payload import (
     append_placeholder_nudge,
+    fix_message_format_for_llama,
     is_gemini_model,
     is_placeholder_response,
     merge_system_messages_for_gemini,
     sanitize_messages_for_databricks,
     sanitize_tools_for_gemini,
     strip_tool_strict,
+)
+from src.services.llm.handlers.databricks_retry_trace import RetryWait as RetryWait
+from src.services.llm.handlers.databricks_retry_trace import (
+    get_retry_tracer as _get_retry_tracer,
+)
+from src.services.llm.handlers.databricks_retry_trace import (
+    record_retry_summary,
 )
 from src.services.llm.handlers.databricks_token_renewal import (
     adopt_token,
@@ -60,27 +69,8 @@ logger = get_logger(__name__)
 
 if TYPE_CHECKING:
     from openai import OpenAI
-    from opentelemetry.trace import Tracer
 
     from src.services.llm.handlers.model_fallback import ModelCandidate
-
-
-def _get_retry_tracer() -> Optional["Tracer"]:
-    """Lazily obtain an OTel tracer for LLM retry instrumentation.
-
-    Returns ``None`` when OpenTelemetry is not installed or no global
-    TracerProvider has been configured (e.g. outside subprocess execution).
-    The caller must handle ``None`` gracefully (no-op).
-    """
-    try:
-        from opentelemetry import trace as _otel_trace
-
-        tracer = _otel_trace.get_tracer("kasal.llm.retry")
-        # If no real provider is set the tracer will be a no-op proxy;
-        # that is fine – spans simply won't be exported.
-        return tracer
-    except Exception:
-        return None
 
 
 # DatabricksGPTOSSHandler lived here: a Harmony-format text extractor plus
@@ -136,24 +126,6 @@ class _RetryState:
         """Count a backoff that was slept and move to the next attempt."""
         self.total_backoff += backoff
         self.attempt += 1
-
-
-@dataclass(frozen=True)
-class RetryWait:
-    """One backoff wait, as the ``kasal.llm.retry`` span records it.
-
-    ``attempt`` is 0-indexed; ``error_type`` is "rate_limit", "empty_response",
-    "retryable_error" or "model_fallback:<reason>"; ``method`` is the method
-    that waits ("call", "acall").
-    """
-
-    attempt: int
-    max_retries: int
-    backoff: float
-    error_type: str
-    error_message: str
-    is_rate_limit: bool
-    method: str
 
 
 class DatabricksRetryLLM(ModelFallbackMixin, LLM):
@@ -439,28 +411,11 @@ class DatabricksRetryLLM(ModelFallbackMixin, LLM):
     def _record_retry_summary(
         self, total_attempts: int, total_backoff: float, method: str
     ) -> None:
-        """Add a span event summarising the retry sequence on the current span.
-
-        This is a lightweight annotation: if an outer span is active (e.g.
-        from the CrewAI event bridge) the summary will appear as an event on
-        that span.  If there is no active span this is a no-op.
-        """
-        try:
-            from opentelemetry import trace as _otel_trace
-
-            current = _otel_trace.get_current_span()
-            if current and current.is_recording():
-                current.add_event(
-                    "llm_retry_summary",
-                    attributes={
-                        "kasal.retry.total_attempts": total_attempts,
-                        "kasal.retry.total_backoff_seconds": total_backoff,
-                        "kasal.retry.model": self._original_model_name,
-                        "kasal.retry.method": method,
-                    },
-                )
-        except Exception as summary_err:
-            logger.debug("Retry summary trace not recorded: %s", summary_err)
+        """Add a span event summarising the retry sequence on the current span
+        (see ``databricks_retry_trace.record_retry_summary``)."""
+        record_retry_summary(
+            self._original_model_name, total_attempts, total_backoff, method
+        )
 
     @staticmethod
     def _sanitize_messages_for_databricks(messages: _P) -> _P:
@@ -470,37 +425,11 @@ class DatabricksRetryLLM(ModelFallbackMixin, LLM):
     def _fix_message_format_for_llama(
         self, messages: _Messages, crew_log: logging.Logger
     ) -> _Messages:
-        """
-        Fix message format for Llama models only.
-
-        Llama 4 (like Mistral) requires:
-        1. Messages to alternate between user and assistant
-        2. Last message should be 'user' role (not 'assistant')
-
-        This fix is NOT applied to other models (Claude, Qwen, DBRX, etc.)
-        which have their own message format requirements.
-
-        Returns fixed messages list.
-        """
-        if not messages or not isinstance(messages, list):
-            return messages
-
-        # Only apply fix for Llama models - other models (Claude, Qwen, etc.) don't need it
-        model_lower = self._original_model_name.lower()
-        if "llama" not in model_lower:
-            return messages
-
-        # Check if last message is 'assistant' - Llama doesn't like this
-        if messages[-1].get("role") == "assistant":
-            crew_log.info(
-                "[DatabricksRetryLLM] Fixing message format for Llama: adding user continuation prompt"
-            )
-            return [
-                *messages,
-                {"role": "user", "content": "Please continue with your response."},
-            ]
-
-        return messages
+        """Fix message format for Llama models only (see
+        ``databricks_payload.fix_message_format_for_llama``)."""
+        return fix_message_format_for_llama(
+            messages, self._original_model_name, crew_log
+        )
 
     def _coerce_to_response_model(self, result: Any, kwargs: Dict[str, Any]) -> Any:
         """Parse a JSON-string result into ``response_model``.

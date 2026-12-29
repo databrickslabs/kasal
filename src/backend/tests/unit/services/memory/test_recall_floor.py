@@ -15,7 +15,8 @@ from src.schemas.memory_backend import (
     MemoryTuningConfig,
 )
 from src.services.memory.engine.memory import Memory, default_recall_min_score
-from src.services.memory.run.crew_memory import CrewMemoryService, _embedder_provider
+from src.services.memory.run.crew_memory import CrewMemoryService
+from src.services.memory.run.memory_kwargs import _embedder_provider
 
 OLLAMA = {
     "provider": "ollama",

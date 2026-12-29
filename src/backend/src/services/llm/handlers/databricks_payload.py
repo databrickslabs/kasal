@@ -11,7 +11,8 @@ holding a reference to the original (for example after a shallow dict copy) sees
 the fix too.
 """
 
-from typing import Dict, Optional, TypeVar
+import logging
+from typing import Dict, List, Optional, TypeVar, Union
 
 from src.core.llm.transport.budget import TOOL_CALL_PLACEHOLDER
 from src.core.logger import get_logger
@@ -38,6 +39,9 @@ _CONTINUE_PROMPT = "Please continue with your response."
 #: Whatever the caller passed in comes back, fixed in place: a message list, or
 #: anything else untouched.
 _Payload = TypeVar("_Payload")
+
+#: A chat request's messages, as ``LLM.call`` takes them.
+ChatMessages = Union[str, List[Dict[str, object]]]
 
 
 def is_placeholder_response(response: object) -> bool:
@@ -109,6 +113,38 @@ def sanitize_messages_for_databricks(messages: _Payload) -> _Payload:
             "Adding user continuation prompt to satisfy Claude API requirements."
         )
         messages.append({"role": "user", "content": _CONTINUE_PROMPT})
+
+    return messages
+
+
+def fix_message_format_for_llama(
+    messages: ChatMessages, model: str, log: logging.Logger
+) -> ChatMessages:
+    """End a Llama conversation on a user turn.
+
+    Llama 4 (like Mistral) requires:
+    1. Messages to alternate between user and assistant
+    2. Last message should be 'user' role (not 'assistant')
+
+    This fix is NOT applied to other models (Claude, Qwen, DBRX, etc.)
+    which have their own message format requirements. ``model`` is the name
+    the LLM was built with; ``log`` is the crew logger the line goes to.
+
+    Returns a new list when a continuation prompt is added, else ``messages``.
+    """
+    if not messages or not isinstance(messages, list):
+        return messages
+
+    # Only apply fix for Llama models - other models (Claude, Qwen, etc.) don't need it
+    if "llama" not in model.lower():
+        return messages
+
+    # Check if last message is 'assistant' - Llama doesn't like this
+    if messages[-1].get("role") == "assistant":
+        log.info(
+            "[DatabricksRetryLLM] Fixing message format for Llama: adding user continuation prompt"
+        )
+        return [*messages, {"role": "user", "content": _CONTINUE_PROMPT}]
 
     return messages
 

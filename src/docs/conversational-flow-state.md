@@ -228,7 +228,7 @@ bounded. The turn that just ran keeps everything it reasoned over.
 | `services/flow_builder/conversation/thread.py` | `thread_state_uuid` |
 | `services/flow_builder/conversation/lifecycle.py`, `reuse.py`, `retrieval.py`, `outcomes.py`, `interrupt.py` | Folding long threads and detecting colliding turns, reusing earlier crew output, answering from work already done, choosing what a turn must produce, and delivering approval decisions |
 | `services/flow_builder/runtime/flow.py` | `begin_turn`, id adoption, reducer-aware `_merge_inputs`, `save_checkpoint` |
-| `services/flow_builder/backend_flow.py` | `_state_config`, `_thread_id`, `_kickoff_inputs`, `_close_turn` |
+| `services/flow_builder/backend_flow.py`, `flow_run_inputs.py` | `_state_config`, `_kickoff_inputs` and `_close_turn` on `BackendFlow`; `state_config`, `thread_id` and `kickoff_inputs` in `flow_run_inputs.py` |
 | `services/flow_builder/modules/flow_builder.py` | Chooses the state base and installs it as `initial_state` |
 | `schemas/execution.py`, `services/execution/service.py` | `session_id` and `user_message` on the wire |
 | `src/frontend/src/utils/flowStateSchema.ts` | Derives channel NAMES from the canvas |

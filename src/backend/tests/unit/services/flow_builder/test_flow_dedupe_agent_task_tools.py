@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from src.services.flow_builder.modules.flow_methods import (
-    _dedupe_flow_agent_task_tools,
+from src.services.flow_builder.modules.flow_crew_agents import (
+    dedupe_agent_task_tools as _dedupe_flow_agent_task_tools,
 )
 
 

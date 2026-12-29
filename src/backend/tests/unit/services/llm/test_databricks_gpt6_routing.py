@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from src.services.llm.manager import (
-    _DATABRICKS_OPENAI_RESPONSES_MODELS,
-    _uses_databricks_responses_api,
+from src.services.llm.manager import _DATABRICKS_OPENAI_RESPONSES_MODELS
+from src.services.llm.provider_routing import (
+    uses_databricks_responses_api as _uses_databricks_responses_api,
 )
 
 GPT6 = ("databricks-gpt-6-sol", "databricks-gpt-6-luna", "databricks-gpt-6-astra")

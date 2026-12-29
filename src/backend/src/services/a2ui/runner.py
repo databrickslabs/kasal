@@ -16,8 +16,8 @@ import asyncio
 import contextlib
 import logging
 import time
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, TypedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, TypedDict
 
 from src.services.a2ui import settings as a2ui_settings
 from src.services.a2ui.compose import (
@@ -28,14 +28,15 @@ from src.services.a2ui.compose import (
     resolve_directives,
     wants_rich_surface,
 )
+from src.services.a2ui.composer_call import ComposerCall
+from src.services.a2ui.crew_intent import crew_intent_text as crew_intent_text
+from src.services.a2ui.crew_intent import crew_purpose
 from src.services.a2ui.stream import DATA_COMPONENTS as _DATA_COMPONENTS
 from src.services.a2ui.stream import SURFACE_ID, delete_surface_msg
-from src.services.a2ui.stream_bridge import (
-    ComposeStreamBridge,
-    DeltaSink,
-    stop_streaming,
-)
+from src.services.a2ui.stream_bridge import ComposeStreamBridge, stop_streaming
 from src.services.a2ui.structured_text import render_research_envelope
+from src.services.a2ui.surface_request import SurfaceRequest as SurfaceRequest
+from src.services.a2ui.surface_request import SurfaceScope as SurfaceScope
 from src.services.settings.engine_settings import setting as engine_setting
 from src.utils.model_config import DEFAULT_ENGINE_MODEL
 
@@ -75,59 +76,6 @@ async def compose_timeout(group_id: Optional[str] = None) -> float:
 #: one to EVERY chat turn to say that nothing happened. They still reach the
 #: event bus — only the trace row is withheld.
 _UNATTEMPTED_OUTCOMES = frozenset({"no_text", "no_rich_intent", "disabled"})
-
-
-@dataclass(frozen=True)
-class SurfaceScope:
-    """Whose surface it is: the workspace and the run it belongs to.
-
-    ``group_id`` picks the UIConfigurator that drives enabled + catalog +
-    per-deliverable directives (the source of truth); omitted, composition falls
-    back to the env flag + bundled catalog. ``execution_id`` files the outcome
-    under its run (no id, no trace row).
-    """
-
-    group_id: Optional[str] = None
-    execution_id: Optional[str] = None
-    group_context: Optional["GroupContext"] = None
-
-    @classmethod
-    def for_run(
-        cls,
-        group_context: Optional["GroupContext"],
-        execution_id: Optional[str] = None,
-    ) -> "SurfaceScope":
-        """The scope of a run that knows its caller only by ``group_context``."""
-        group_id = group_context.primary_group_id if group_context else None
-        return cls(group_id, execution_id, group_context)
-
-
-@dataclass(frozen=True)
-class SurfaceRequest:
-    """What one ``compose_surface`` call is asked for, beyond the answer text.
-
-    Attributes:
-        query: the user's request this turn (the primary surfaceKind signal).
-        purpose: agent/crew purpose (steers surface choice).
-        hint: default surfaceKind hint (used only if the request implies none).
-        model: model name to compose with (defaults to CREW_MODEL env or a
-            sensible fallback). Resolved through ``LLMManager`` like any other call.
-        scope: the workspace and run the surface belongs to.
-        on_delta: optional sink for A2UI stream messages. Supplied, the surface is
-            shipped progressively as it is generated instead of after the whole
-            compose. Omitted, behavior is exactly as before: one surface, at the end.
-        shell_shipped: the caller already put an instant shell frame on screen. It
-            has to be RETRACTED on every path that ends without a surface, which
-            is why this is threaded in rather than inferred.
-    """
-
-    query: str = ""
-    purpose: str = ""
-    hint: str = ""
-    model: Optional[str] = None
-    scope: SurfaceScope = field(default_factory=SurfaceScope)
-    on_delta: Optional[DeltaSink] = None
-    shell_shipped: bool = False
 
 
 @dataclass(frozen=True)
@@ -375,107 +323,6 @@ class _ComposePlan:
     model_name: str
 
 
-class _ComposerCall:
-    """The composer's ``llm_call``: one LLM call per surface generation.
-
-    Runs in the composer's worker thread, so a call cannot await its own trace
-    write; each row is handed back to the event loop the compose started on.
-    """
-
-    def __init__(
-        self,
-        llm: "OpenAICompletion",
-        model_name: str,
-        labels: _SurfaceLabels,
-        loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        self._llm = llm
-        self._model_name = model_name
-        self._labels = labels
-        self._loop = loop
-        self.attempts = 0
-
-    def __call__(self, messages: List[Dict[str, str]]) -> str:
-        began = time.monotonic()
-        out = self._call(messages)
-        text = out if isinstance(out, str) else str(out)
-        self.attempts += 1
-        if self._labels.execution_id:
-            self._trace(messages, text, began)
-        return text
-
-    def _call(self, messages: List[Dict[str, str]]) -> object:
-        try:
-            return self._llm.call(messages)
-        except Exception as call_exc:
-            # Streaming the compose must never cost the whole surface. If the
-            # streamed call fails, degrade to a NON-streamed compose so the deck is
-            # still produced (it just arrives at once). Without this, a streaming
-            # error propagated into compose_a2ui and dropped the surface to plain
-            # text on every model — the conversation_fallback seen even on Fable 5.
-            if not getattr(self._llm, "stream", False):
-                raise
-            logger.warning(
-                "[a2ui] streamed compose call failed (%s); retrying without "
-                "streaming",
-                call_exc,
-            )
-        try:
-            self._llm.stream = False
-        except Exception as stop_exc:  # noqa: BLE001
-            logger.warning("[a2ui] could not turn streaming off: %s", stop_exc)
-        return self._llm.call(messages)
-
-    def _trace(self, messages: List[Dict[str, str]], text: str, began: float) -> None:
-        """A request row and a response row, like every other LLM call.
-
-        Each composer call gets its own rows: a compose can cost a surface call
-        plus any correction pass, and they used to be a silent minute at the end
-        of a run. One row can only report one length, so a lone "A2UI Compose
-        (2,474 chars)" left the reader guessing whether that was sent or
-        received. Stored WHOLE: the list response trims what it ships, so the
-        size costs the browser nothing until someone opens the row.
-        """
-        try:
-            from src.services.trace.writer import write_rows
-
-            prompt = "\n\n".join(
-                f"{m.get('role', '')}: {m.get('content', '')}" for m in messages
-            )
-            shared = {
-                "llm_purpose": "a2ui_compose",
-                "model": self._model_name,
-                "attempt": self.attempts,
-            }
-            duration_ms = round((time.monotonic() - began) * 1000, 2)
-            rows = [
-                (
-                    "llm_call",
-                    "kasal.a2ui.llm_call",
-                    prompt,
-                    {**shared, "prompt": prompt},
-                ),
-                (
-                    "llm_response",
-                    "kasal.a2ui.llm_response",
-                    text,
-                    {**shared, "duration_ms": duration_ms},
-                ),
-            ]
-            asyncio.run_coroutine_threadsafe(
-                write_rows(
-                    self._labels.execution_id,
-                    rows,
-                    fallback_source="A2UI",
-                    fallback_context="a2ui compose",
-                    group_context=self._labels.group_context,
-                ),
-                self._loop,
-            )
-        except Exception as call_trace_err:  # noqa: BLE001
-            logger.debug("[a2ui] composer call trace skipped: %s", call_trace_err)
-
-
 @dataclass
 class _ComposeRun:
     """One compose_surface call: what it was asked, and how it reports."""
@@ -572,7 +419,7 @@ class _ComposeRun:
                 self.labels.purpose,
                 self.request.hint,
                 self.labels.query,
-                llm_call=_ComposerCall(llm, plan.model_name, self.labels, loop),
+                llm_call=ComposerCall(llm, plan.model_name, self.labels, loop),
                 catalog=plan.catalog,
                 enabled=True,
                 retries=int(plan.settings["a2ui_compose_retries"]),
@@ -775,8 +622,9 @@ async def compose_surface(
 # answer string + the chat query right there). The CREW path needs a little glue:
 # a completed crew result may be a CrewOutput/dict rather than a string, and a crew
 # has task definitions instead of a chat query — so we derive the rich-surface
-# intent the same way the retired ``ui_emission`` did. These helpers keep both crew
-# runners (threaded + process) DRY and identical to the light-agent behavior.
+# intent the same way the retired ``ui_emission`` did (``crew_intent``). These
+# helpers keep both crew runners (threaded + process) DRY and identical to the
+# light-agent behavior.
 
 
 def _result_text(result: Any) -> str:
@@ -825,78 +673,6 @@ def _structured_json(result: object) -> Optional[str]:
     return dumped if isinstance(dumped, str) else None
 
 
-def crew_intent_text(
-    config: Optional[Dict[str, Any]], inputs: Optional[Dict[str, Any]] = None
-) -> str:
-    """Synthesize the rich-surface intent signal for the CREW path.
-
-    ``compose_surface`` keys its "is a rich surface worth composing?" decision off
-    the user's request (``query``). A crew has task definitions instead of a chat
-    turn, so — exactly like the retired ``ui_emission`` did — we derive the signal
-    from the crew/task text (and any user inputs). This drives both
-    ``wants_rich_surface`` and per-deliverable guidance/theme inference.
-    """
-    parts: List[str] = []
-    cfg = config or {}
-    # ``run_name`` is what a FLOW config carries — it has no crew_name/name and
-    # no `tasks` list, so without this a flow's signal was whatever happened to
-    # be in `inputs`, and the composer declined to build anything.
-    # ``user_message`` first: infer_deliverable is first-keyword-wins, and what
-    # the person asked for outranks what the flow calls itself.
-    for key in ("user_message", "crew_name", "name", "description", "run_name"):
-        val = cfg.get(key)
-        if isinstance(val, str) and val:
-            parts.append(val)
-    for task in cfg.get("tasks") or []:
-        if isinstance(task, dict):
-            for key in ("description", "expected_output", "name"):
-                val = task.get(key)
-                if isinstance(val, str) and val:
-                    parts.append(val)
-    parts.extend(_flow_node_text(cfg))
-    parts.extend(val for val in (inputs or {}).values() if isinstance(val, str) and val)
-    return "  ".join(parts)
-
-
-def _flow_node_text(cfg: Dict[str, Any]) -> List[str]:
-    """What a FLOW says about itself: its crew nodes and their task text.
-
-    A flow's shape is nodes + edges, not a crew's tasks list, so the crew
-    extraction above finds nothing in one. The deliverable a flow is building is
-    named in its node labels and in the referenced crews\' task descriptions —
-    "Create Presentation", "Mindmap" — which is exactly the signal
-    ``wants_rich_surface`` needs.
-    """
-    parts: List[str] = []
-    for node in cfg.get("nodes") or []:
-        if not isinstance(node, dict):
-            continue
-        data = node.get("data")
-        if not isinstance(data, dict):
-            continue
-        for key in ("label", "crewName"):
-            val = data.get(key)
-            if isinstance(val, str) and val:
-                parts.append(val)
-        for task in data.get("allTasks") or []:
-            if isinstance(task, dict):
-                for key in ("name", "description", "expected_output"):
-                    val = task.get(key)
-                    if isinstance(val, str) and val:
-                        parts.append(val)
-    return parts
-
-
-def _crew_purpose(config: Optional[Dict[str, Any]]) -> str:
-    """A short purpose string for the composer (steers surface choice)."""
-    cfg = config or {}
-    for key in ("crew_name", "name", "description", "run_name"):
-        val = cfg.get(key)
-        if isinstance(val, str) and val:
-            return val
-    return ""
-
-
 async def wrap_result_with_surface(
     result: Any,
     *,
@@ -938,7 +714,7 @@ async def wrap_result_with_surface(
             text,
             request=SurfaceRequest(
                 query=query,
-                purpose=_crew_purpose(config),
+                purpose=crew_purpose(config),
                 model=(config or {}).get("model"),
                 scope=scope or SurfaceScope(),
             ),

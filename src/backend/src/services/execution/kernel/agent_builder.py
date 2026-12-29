@@ -114,7 +114,7 @@ def _apply_reasoning_effort(llm: Any, spec: Dict[str, Any], label: str = "") -> 
 
     Kasal's reasoning control (sidebar "Reasoning" → effort) is a THINKING BUDGET,
     not a planner: the engine has no plan/replan loop. ``reasoning_effort`` is
-    emitted by ``src.core.llm.transport.completion`` as ``reasoning_effort`` on Chat
+    emitted by ``src.core.llm.transport.request_bodies`` as ``reasoning_effort`` on Chat
     Completions and as ``reasoning: {"effort": ...}`` on the Responses API.
 
     Capability-gated: models that do not accept the parameter would 400 on strict
@@ -140,7 +140,7 @@ def _apply_thinking_overrides(llm: Any, spec: Dict[str, Any], label: str = "") -
     existing temperature override, so there is one rule to learn.
 
     Model-aware by construction rather than by validation here: the transport's
-    ``_thinking_for`` picks the request shape from ``thinking_mode(model)``, so a
+    ``thinking_for`` picks the request shape from ``thinking_mode(model)``, so a
     budget set against an adaptive model is carried but never sent, and an effort
     set against a manual model is likewise ignored. That matters because sending
     the wrong one is a hard 400 on a real run, and an agent spec can outlive the

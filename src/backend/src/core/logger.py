@@ -14,9 +14,10 @@ import os
 from dataclasses import dataclass
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Callable, Optional, Union, cast
+from typing import Any, Optional, Union, cast
 
 from src.core.otel_log_export import _NoneAttributeFilter, otlp_log_exporter
+from src.core.uvicorn_access_log import configure_uvicorn_logging
 
 #: A log directory given as a string or a path.
 StrPath = Union[str, "os.PathLike[str]"]
@@ -50,6 +51,21 @@ _SCHEDULER_LOGGER_NAMES = (
     "apscheduler.executors",
     "apscheduler.jobstores",
 )
+
+
+#: Timestamps to the second; the knowledge-source and database logs add
+#: microseconds.
+_DATEFMT = "%Y-%m-%d %H:%M:%S"
+_PRECISE_DATEFMT = "%Y-%m-%d %H:%M:%S.%f"
+
+
+def _domain_formatter(
+    tag: str, detail: str = "%(levelname)s - ", datefmt: str = _DATEFMT
+) -> logging.Formatter:
+    """``[TAG] <time> - <detail><message>``, the line every domain log writes."""
+    return logging.Formatter(
+        f"[{tag}] %(asctime)s - {detail}%(message)s", datefmt=datefmt
+    )
 
 
 @dataclass(frozen=True)
@@ -132,49 +148,21 @@ class LoggerManager:
 
         # Configure formatters for different domains
         formatters = {
-            "crew": logging.Formatter(
-                "[CREW] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
+            "crew": _domain_formatter("CREW"),
+            "flow": _domain_formatter("FLOW"),
+            "system": _domain_formatter("SYSTEM"),
+            "llm": _domain_formatter("LLM"),
+            "scheduler": _domain_formatter("SCHEDULER"),
+            "api": _domain_formatter("API"),
+            "access": _domain_formatter("ACCESS", detail=""),
+            "guardrails": _domain_formatter("GUARDRAILS"),
+            "documentation_embedding": _domain_formatter("DOC_EMBEDDING"),
+            "knowledge_source": _domain_formatter(
+                "KNOWLEDGE_SOURCE",
+                detail="%(levelname)s - [%(funcName)s:%(lineno)d] - ",
+                datefmt=_PRECISE_DATEFMT,
             ),
-            "flow": logging.Formatter(
-                "[FLOW] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "system": logging.Formatter(
-                "[SYSTEM] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "llm": logging.Formatter(
-                "[LLM] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "scheduler": logging.Formatter(
-                "[SCHEDULER] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "api": logging.Formatter(
-                "[API] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "access": logging.Formatter(
-                "[ACCESS] %(asctime)s - %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
-            ),
-            "guardrails": logging.Formatter(
-                "[GUARDRAILS] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "documentation_embedding": logging.Formatter(
-                "[DOC_EMBEDDING] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            ),
-            "knowledge_source": logging.Formatter(
-                "[KNOWLEDGE_SOURCE] %(asctime)s - %(levelname)s - [%(funcName)s:%(lineno)d] - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S.%f",
-            ),
-            "database": logging.Formatter(
-                "[DB] %(asctime)s - %(levelname)s - %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S.%f",
-            ),
+            "database": _domain_formatter("DB", datefmt=_PRECISE_DATEFMT),
         }
 
         # Set up the uvicorn logger early
@@ -199,10 +187,12 @@ class LoggerManager:
         self._scheduler_logger = self._setup_logger(
             "scheduler", formatters["scheduler"]
         )
-        self._api_logger = self._setup_logger("api", formatters["api"])
-        self._access_logger = self._setup_logger(
+        api_logger = self._setup_logger("api", formatters["api"])
+        self._api_logger = api_logger
+        access_logger = self._setup_logger(
             "access", formatters["access"], suppress_stdout=True
         )
+        self._access_logger = access_logger
         self._guardrails_logger = self._setup_logger(
             "guardrails", formatters["guardrails"]
         )
@@ -222,7 +212,7 @@ class LoggerManager:
         )
 
         # Configure uvicorn access logging after all loggers are initialized
-        self._configure_uvicorn_logging()
+        configure_uvicorn_logging(api_logger, access_logger)
 
         # Re-attach OTel handler if it was previously active (survives --reload)
         if self._otel_handler is not None:
@@ -453,74 +443,6 @@ class LoggerManager:
 
         return _LOG_LEVELS.get(level_str.upper().strip())
 
-    def _configure_uvicorn_logging(self) -> None:
-        """Configure Uvicorn logging to redirect to our loggers."""
-        # Set up Uvicorn access logging
-        uvicorn_access_logger = logging.getLogger("uvicorn.access")
-        uvicorn_access_logger.handlers = []
-        uvicorn_access_logger.propagate = False
-
-        # Create a special filter to determine where to log
-        class APIRequestFilter:
-            def __init__(
-                self,
-                api_logger: logging.Logger,
-                access_logger: logging.Logger,
-            ) -> None:
-                self.api_logger = api_logger
-                self.access_logger = access_logger
-
-            def filter_and_log(self, record: logging.LogRecord) -> bool:
-                try:
-                    client_addr = getattr(record, "client_addr", "-")
-                    status_code = getattr(record, "status_code", "-")
-                    request_line = getattr(record, "request_line", "-")
-
-                    # Skip empty or placeholder requests
-                    if request_line == "-":
-                        return False
-
-                    msg = f'{client_addr} - "{request_line}" {status_code}'
-
-                    # Route API requests to the API log file
-                    if "/api/" in request_line:
-                        self.api_logger.info(msg)
-                    else:
-                        self.access_logger.info(msg)
-
-                    # Filter out all messages to prevent them from going to console
-                    return False
-                except Exception:
-                    # In case of any error, let the record pass through (but this won't happen since we've removed default handlers)
-                    return False
-
-        # Create and attach the filter
-        # Both are set: initialize() calls this after setting up every logger.
-        api_request_filter = APIRequestFilter(
-            cast(logging.Logger, self._api_logger),
-            cast(logging.Logger, self._access_logger),
-        )
-
-        class UvicornAccessHandler(logging.Handler):
-            def __init__(self, filter_func: Callable[[logging.LogRecord], Any]) -> None:
-                super().__init__()
-                self.filter_func = filter_func
-
-            def emit(self, record: logging.LogRecord) -> None:
-                # Process the record with our filter/router
-                self.filter_func(record)
-
-        # Attach our handler to Uvicorn access logger
-        uvicorn_access_logger.addHandler(
-            UvicornAccessHandler(api_request_filter.filter_and_log)
-        )
-
-        # Also suppress other uvicorn loggers
-        for logger_name in ["uvicorn", "uvicorn.error"]:
-            logger = logging.getLogger(logger_name)
-            logger.handlers = []
-            logger.propagate = False
-
     def _setup_logger(
         self,
         name: str,
@@ -586,7 +508,6 @@ class LoggerManager:
             "llm": self._route_llm_libraries,
             "scheduler": self._route_scheduler_libraries,
             "api": self._route_api_libraries,
-            "access": self._route_uvicorn_access,
         }.get(name)
         if route is not None:
             route(domain)
@@ -633,45 +554,6 @@ class LoggerManager:
             # Also add console handler if enabled
             if domain.console_handler is not None:
                 api_logger.addHandler(domain.console_handler)
-
-    def _route_uvicorn_access(self, domain: _DomainHandlers) -> None:
-        """Uvicorn's access log goes to the access logger, API paths to the API's."""
-        uvicorn_logger = logging.getLogger("uvicorn.access")
-        uvicorn_logger.handlers = []
-        uvicorn_logger.propagate = False  # Change to False to prevent logging to stdout
-
-        class AccessLogHandler(logging.Handler):
-            def __init__(
-                self,
-                target_logger: logging.Logger,
-                api_logger: Optional[logging.Logger] = None,
-            ) -> None:
-                super().__init__()
-                self.target_logger = target_logger
-                self.api_logger = api_logger
-
-            def emit(self, record: logging.LogRecord) -> None:
-                try:
-                    client_addr = getattr(record, "client_addr", "-")
-                    status_code = getattr(record, "status_code", "-")
-                    request_line = getattr(record, "request_line", "-")
-
-                    # Skip empty or placeholder requests
-                    if request_line == "-":
-                        return
-
-                    msg = f'{client_addr} - "{request_line}" {status_code}'
-
-                    # Route API requests to the API log file
-                    if self.api_logger and "/api/" in request_line:
-                        self.api_logger.info(msg)
-                    else:
-                        self.target_logger.info(msg)
-                except Exception:
-                    self.handleError(record)
-
-        # Pass both loggers to handle routing based on the request path
-        uvicorn_logger.addHandler(AccessLogHandler(domain.logger, self._api_logger))
 
     @property
     def crew(self) -> logging.Logger:

@@ -16,10 +16,8 @@ import pytest
 from databricks.sdk.errors import NotFound, ResourceAlreadyExists
 from databricks.sdk.service.files import DirectoryEntry
 
-from src.repositories.databricks_volume_repository import (
-    DatabricksVolumeRepository,
-    _to_bytes,
-)
+from src.repositories.databricks_volume.download_bytes import to_bytes
+from src.repositories.databricks_volume_repository import DatabricksVolumeRepository
 
 
 def _repo_with(client: MagicMock) -> tuple[DatabricksVolumeRepository, object]:
@@ -154,4 +152,4 @@ class _FailingRead:
 def test_download_response_shapes_normalise_to_bytes(
     response: object, expected: object
 ) -> None:
-    assert _to_bytes(response) == expected
+    assert to_bytes(response) == expected

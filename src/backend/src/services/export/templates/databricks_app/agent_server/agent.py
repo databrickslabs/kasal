@@ -17,7 +17,6 @@ import asyncio
 import json
 import os
 import threading
-import uuid
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
@@ -32,11 +31,30 @@ from agent_server import a2ui_store, cancel, crew_progress, mlflow_bridge, progr
 from agent_server.a2ui.compose import compose_a2ui as _compose_surface
 from agent_server.a2ui.compose import guidance_for as _a2ui_guidance_for
 from agent_server.a2ui.compose import load_catalog as _load_a2ui_catalog
+from agent_server.answer_settings import (
+    CURRENT_MODE,
+    FAST_MAX_ITER,
+    REASONING_ENABLED,
+    current_mode,
+    disabled_mcp_tools,
+    extract_mode,
+    with_citations,
+)
+# LLM construction (endpoint routing, auth, parameter shaping) lives in its own
+# module. Imported under its original private name so the call sites below, and
+# anything monkeypatching ``agent._make_llm``, are unchanged.
+from agent_server.llm_factory import _make_llm
+from agent_server.mcp_connect import open_mcp_tools
 # The runtime this bundle was exported for — Kasal's own, or CrewAI. Which one
 # is stamped into runtime_binding at export time; everything that differs
 # between them lives there, so the construction below reads the same either way.
 from agent_server.runtime_binding import Agent, Crew, Process, Task
-from agent_server.utils import get_session_id, get_user_id, get_user_workspace_client
+from agent_server.utils import (
+    get_session_id,
+    get_user_id,
+    latest_user_message,
+    message_item,
+)
 from mlflow.genai.agent_server import invoke, stream
 from mlflow.types.responses import (
     ResponsesAgentRequest,
@@ -53,77 +71,8 @@ from mlflow.types.responses import (
 CREW_TIMEOUT_SECONDS = int(os.environ.get("CREW_TIMEOUT_SECONDS", "600"))
 AGENT_MAX_EXECUTION_TIME = int(os.environ.get("AGENT_MAX_EXECUTION_TIME", "0")) or None
 
-# --- Answer modes -------------------------------------------------------------
-# Three runtime depths the UI can pick per request (custom_inputs.mode):
-#   chat     -> a single LiteAgent (agent.kickoff), fast tools, no crew. Quick Q&A.
-#   research -> the full crew, fast tools, capped iterations, reasoning off.
-#   deep     -> the full crew, deep tools, configured iterations + reasoning.
-# DEFAULT_MODE applies when the client sends none. FAST_MODE_DISABLED_TOOLS lists
-# MCP tools to drop in chat/research (e.g. slow deep-research ones); FAST_MAX_ITER
-# caps per-agent loops in research mode.
-from contextvars import ContextVar
-
-VALID_MODES = ("chat", "research", "deep")
-DEFAULT_MODE = os.environ.get("CREW_MODE", "research")
-FAST_MAX_ITER = int(os.environ.get("FAST_MAX_ITER", "5"))
-FAST_MODE_DISABLED_TOOLS = {
-    t.strip() for t in os.environ.get("FAST_MODE_DISABLED_TOOLS", "").split(",") if t.strip()
-}
-# Agent *reasoning* makes the model emit a structured ``StepObservation``
-# (whose ``suggested_refinements`` must be objects). Weaker / local OpenAI-compatible
-# models often return those as plain strings, so the reasoning step fails Pydantic
-# validation and the runtime falls back to a "conservative replan" — noisy, slower, and
-# degraded. Default reasoning ON, but OFF when a local model is configured
-# (LOCAL_LLM_BASE_URL set); override explicitly with AGENT_REASONING=true/false.
-_REASONING_DEFAULT = "false" if os.environ.get("LOCAL_LLM_BASE_URL") else "true"
-REASONING_ENABLED = os.environ.get("AGENT_REASONING", _REASONING_DEFAULT).strip().lower() not in (
-    "0",
-    "false",
-    "no",
-)
-_CURRENT_MODE: ContextVar[str] = ContextVar("crew_mode", default="")
-
-
-def _current_mode() -> str:
-    return _CURRENT_MODE.get() or DEFAULT_MODE
-
-
-def _extract_mode(request) -> str:
-    ci = getattr(request, "custom_inputs", None)
-    if isinstance(ci, dict) and ci.get("mode") in VALID_MODES:
-        return ci["mode"]
-    return DEFAULT_MODE
-
-
-# --- Source citations ---------------------------------------------------------
-# When on (default), agents are told to cite tool-sourced claims with inline
-# numbered markdown links (e.g. ``... in October 2022.[1]`` written as
-# ``[1](https://source)``) and a closing ``## Sources`` list. The chat UI renders
-# a numeric-text link as a small clickable superscript reference. Set CITATIONS=0
-# to disable. No-op for crews whose tools return no URLs.
-CITATIONS_ENABLED = os.environ.get("CITATIONS", "true").strip().lower() not in (
-    "0",
-    "false",
-    "no",
-)
-CITATION_DIRECTIVE = (
-    "\n\nCITING SOURCES: When a statement is based on information returned by a "
-    "search or web tool, cite it. Put an inline numbered marker right after the "
-    "sentence it supports, written as a markdown link whose text is just the "
-    "number and whose target is the source URL — for example "
-    "`... began in October 2022.[1]` where `[1]` is `[1](https://the-source-url)`. "
-    "Reuse the same number for the same source. End your answer with a `## Sources` "
-    "section listing each source as `1. [Title](https://the-source-url)`. "
-    "Only ever cite real URLs returned by your tools — never invent or guess links. "
-    "If no tool URLs are available, omit citations and the Sources section."
-)
-
-
-def _with_citations(backstory: str) -> str:
-    """Append the citation directive to a backstory when citations are enabled."""
-    if not CITATIONS_ENABLED:
-        return backstory
-    return f"{backstory}{CITATION_DIRECTIVE}"
+# Answer modes (chat | research | deep) and source citations live in
+# answer_settings.py, with the env vars that tune them.
 
 # Configure where crew + LLM traces are stored. This app OWNS its MLflow
 # experiment and creates it here, because a Unity Catalog trace location can ONLY
@@ -288,23 +237,9 @@ def _build_tools(tool_names: List[str], mcp_tools: List[Any] | None = None) -> l
     return as_kasal_tools(tools)
 
 
-# LLM construction (endpoint routing, auth, parameter shaping) lives in its
-# own module — see llm_factory.py. Imported under the original private names
-# so the call sites below, and anything monkeypatching them, are unchanged.
-from agent_server.llm_factory import (  # noqa: E402
-    ENABLE_OBO,
-    LLM_REQUEST_TIMEOUT,
-    _databricks_host_token,
-    _gateway_on,
-    _uses_responses_api,
-    _make_llm,
-    _model_rejects_temperature,
-)
-
-
 def _build_agents(mcp_by_server: Dict[str, List[Any]] | None = None) -> Dict[str, Agent]:
     mcp_by_server = mcp_by_server or {}
-    mode = _current_mode()
+    mode = current_mode()
     # Flat union, used only as the legacy fallback for exports that predate
     # per-agent MCP assignment (no ``mcp_servers`` key in agents.yaml).
     all_mcp_tools = [t for tools in mcp_by_server.values() for t in tools]
@@ -323,7 +258,7 @@ def _build_agents(mcp_by_server: Dict[str, List[Any]] | None = None) -> Dict[str
         agents[name] = Agent(
             role=cfg["role"],
             goal=cfg["goal"],
-            backstory=_with_citations(cfg["backstory"]),
+            backstory=with_citations(cfg["backstory"]),
             llm=llm,
             tools=_build_tools(cfg.get("tools", []), agent_mcp),
             verbose=cfg.get("verbose", True),
@@ -434,45 +369,6 @@ def build_crew(
     return Crew(**kwargs)
 
 
-def _mcp_auth() -> tuple:
-    """Resolve (host, auth_headers) for Databricks-managed MCP servers.
-
-    Uses ``get_user_workspace_client`` — the requesting user's OBO token when
-    present, else the app's service principal (NOT a broken token=None client).
-    ``config.authenticate()`` yields a valid Authorization header for any auth
-    type (unlike ``config.token`` which is None for OAuth and would 401).
-    """
-    host = (
-        getattr(get_user_workspace_client().config, "host", None)
-        or os.environ.get("DATABRICKS_HOST", "")
-    ).rstrip("/")
-    try:
-        db_headers = dict(get_user_workspace_client().config.authenticate() or {})
-    except Exception:  # noqa: BLE001
-        token = os.environ.get("DATABRICKS_TOKEN", "")
-        db_headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return host, db_headers
-
-
-def _mcp_param(name: str, url: str, transport: str, host: str, db_headers: dict) -> dict:
-    """Build the connection params for one MCP server.
-
-    Transport MATTERS: Databricks-managed MCP is streamable-HTTP; without it the
-    adapter falls back to SSE and times out. Databricks-managed servers (relative
-    ``/api/2.0/mcp/...`` and ``/ai-gateway/mcp-services/...`` URLs) use the
-    app's Databricks identity; third-party servers (absolute URLs) use their own
-    ``<NAME>_MCP_TOKEN`` so the Databricks token is never sent off-platform.
-    """
-    if url.startswith("/"):
-        return {"url": f"{host}{url}", "transport": transport, "headers": dict(db_headers)}
-    env_key = (
-        "".join(c if c.isalnum() else "_" for c in name.upper()).strip("_") + "_MCP_TOKEN"
-    )
-    token = os.environ.get(env_key, "")
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return {"url": url, "transport": transport, "headers": headers}
-
-
 def _open_mcp_tools(stack) -> Dict[str, List[Any]]:
     """Connect to each configured MCP server INDEPENDENTLY and return its tools
     keyed by server name, keeping the adapters open via the caller's ExitStack for
@@ -485,52 +381,11 @@ def _open_mcp_tools(stack) -> Dict[str, List[Any]]:
     Per-server isolation is also the point: a server the app can't reach or isn't
     authorized for (e.g. a Genie space the service principal lacks access to) is
     skipped with a log, instead of taking down ALL MCP tools (the old single
-    ``MCPServerAdapter([all])`` was all-or-nothing).
-
-    Connections are made with the raw ``mcp`` SDK (see agent_server.mcp_tools),
-    which the bundle already shipped — ``crewai-tools[mcp]`` was only ever a
-    wrapper around it.
+    ``MCPServerAdapter([all])`` was all-or-nothing). In chat/research mode the
+    deep tools are dropped (answer_settings.disabled_mcp_tools). See
+    agent_server.mcp_connect.
     """
-    from agent_server.mcp_tools import open_mcp_server
-
-    # Databricks-managed MCP uses RELATIVE urls and needs Databricks auth; that auth
-    # path hangs against a dummy host, so in local mode (LOCAL_LLM_BASE_URL set) we
-    # skip those servers. Third-party servers (absolute urls, e.g. a local
-    # perplexity) need no Databricks identity and work locally.
-    local_mode = bool(os.environ.get("LOCAL_LLM_BASE_URL"))
-    servers = []
-    for name, url, transport in MCP_SERVERS:
-        if local_mode and str(url).startswith("/"):
-            print(f"MCP '{name}' is Databricks-managed; skipping in local mode.")
-            continue
-        servers.append((name, url, transport))
-    if not servers:
-        return {}
-    # Only authenticate to Databricks when a Databricks-managed server remains.
-    if any(str(u).startswith("/") for _, u, _ in servers):
-        host, db_headers = _mcp_auth()
-    else:
-        host, db_headers = "", {}
-    # Drop tools by name. MCP_DISABLED_TOOLS is always off; in chat/research mode
-    # the deep tools (FAST_MODE_DISABLED_TOOLS, e.g. perplexity_research) are also
-    # dropped so only the fast search/ask tools remain. Deep mode keeps them all.
-    disabled = {t.strip() for t in os.environ.get("MCP_DISABLED_TOOLS", "").split(",") if t.strip()}
-    if _current_mode() != "deep":
-        disabled |= FAST_MODE_DISABLED_TOOLS
-    by_server: Dict[str, List[Any]] = {}
-    for name, url, transport in servers:
-        try:
-            all_tools = open_mcp_server(
-                stack, name, _mcp_param(name, url, transport, host, db_headers)
-            )
-            server_tools = [t for t in all_tools if getattr(t, "name", "") not in disabled]
-            by_server[name] = server_tools
-            dropped = len(all_tools) - len(server_tools)
-            note = f" ({dropped} disabled)" if dropped else ""
-            print(f"MCP '{name}': {len(server_tools)} tool(s) available{note}")
-        except Exception as exc:  # noqa: BLE001
-            print(f"MCP '{name}' unavailable ({exc}); skipping that server.")
-    return by_server
+    return open_mcp_tools(stack, MCP_SERVERS, disabled_mcp_tools(current_mode()))
 
 
 def _run_crew(inputs: Dict[str, Any]) -> str:
@@ -593,7 +448,7 @@ def _run_chat(request_text: str) -> str:
                 "Answer the user's question helpfully, accurately, and concisely — but "
                 "ONLY within this assistant's domain; politely decline anything outside it."
             ),
-            backstory=_with_citations(
+            backstory=with_citations(
                 f"You are a knowledgeable assistant for this domain: {CREW_PURPOSE}\n"
                 "Stay strictly within this domain. If the user asks for something outside "
                 "it (a different subject, or a task unrelated to this domain), do NOT "
@@ -639,7 +494,7 @@ def _load_a2ui_config() -> Dict[str, Any]:
     """The baked {enabled, directives} for this workspace (export-time UIConfig)."""
     try:
         return json.loads((_A2UI_DIR / "config.json").read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, ValueError) as exc:  # missing, unreadable or not JSON
         print(f"A2UI config unavailable ({exc}); defaults (enabled, no directives).")
         return {"enabled": True, "directives": {}}
 
@@ -750,119 +605,6 @@ conversation.configure(
 )
 
 
-def _latest_user_message(request: ResponsesAgentRequest) -> str:
-    """Extract the text of the latest user message."""
-    for item in reversed(request.input):
-        data = item if isinstance(item, dict) else item.model_dump()
-        if data.get("role") == "user":
-            content = data.get("content")
-            if isinstance(content, str):
-                return content
-            if isinstance(content, list):
-                return " ".join(
-                    part.get("text", "")
-                    for part in content
-                    if isinstance(part, dict)
-                    and part.get("type") in ("input_text", "text", "output_text")
-                )
-    return ""
-
-
-def _message_item(text: str) -> Dict[str, Any]:
-    return {
-        "id": str(uuid.uuid4()),
-        "type": "message",
-        "status": "completed",
-        "role": "assistant",
-        "content": [{"type": "output_text", "text": text, "annotations": []}],
-    }
-
-
-def _respond_and_trace(
-    message: str, conversation_id: Optional[str], user_id: Optional[str] = None
-) -> tuple:
-    """Run the (traced) conversation turn and capture its MLflow trace id.
-
-    Runs in a worker thread; the trace id is read in the SAME thread right after
-    the turn, before the A2UI composer creates its own (separate) trace.
-    """
-    text = conversation.respond(message, conversation_id, user_id)
-    trace_id = None
-    try:
-        trace_id = mlflow.get_last_active_trace_id()
-    except Exception:  # noqa: BLE001 — older MLflow / no trace configured
-        try:
-            tr = mlflow.get_last_active_trace()
-            info = getattr(tr, "info", None)
-            trace_id = getattr(info, "trace_id", None) or getattr(info, "request_id", None)
-        except Exception:  # noqa: BLE001
-            trace_id = None
-    return text, trace_id
-
-
-def _trace_text(v: Any) -> Optional[str]:
-    """A span's inputs or outputs as text for the trace viewer (at most 4000 chars)."""
-    if v is None:
-        return None
-    try:
-        txt = v if isinstance(v, str) else json.dumps(v, default=str, ensure_ascii=False)
-    except Exception:  # noqa: BLE001
-        txt = str(v)
-    return txt[:4000]
-
-
-def _span_view(s: Any) -> Dict[str, Any]:
-    """One trace span as the trace viewer shows it (``_startNs`` is resolved later)."""
-    start = getattr(s, "start_time_ns", None)
-    end = getattr(s, "end_time_ns", None)
-    status = getattr(s, "status", None)
-    status_code = getattr(status, "status_code", status)
-    span_type = getattr(s, "span_type", None)
-    if span_type is None:
-        try:
-            span_type = s.attributes.get("mlflow.spanType")
-        except Exception:  # noqa: BLE001
-            span_type = None
-    return {
-        "id": getattr(s, "span_id", None),
-        "parentId": getattr(s, "parent_id", None),
-        "name": getattr(s, "name", "span"),
-        "type": str(span_type).strip('"') if span_type else None,
-        "status": str(status_code) if status_code is not None else None,
-        "_startNs": start,
-        "durationMs": ((end - start) / 1e6) if (start and end) else None,
-        "inputs": _trace_text(getattr(s, "inputs", None)),
-        "outputs": _trace_text(getattr(s, "outputs", None)),
-    }
-
-
-def get_trace_view(trace_id: str) -> Dict[str, Any]:
-    """Serialize an MLflow trace's spans for the IN-APP trace viewer.
-
-    The app's own credentials own the experiment, so authenticated end users —
-    who typically have no MLflow UI access — can still inspect the agent's steps
-    (tool calls, LLM calls, timings, I/O). Never raises; returns {error,...} on
-    failure so the UI can show a friendly message.
-    """
-    try:
-        trace = mlflow.get_trace(trace_id)
-    except Exception as exc:  # noqa: BLE001
-        return {"error": f"Trace unavailable: {exc}", "spans": []}
-    if trace is None:
-        return {"error": "Trace not found.", "spans": []}
-
-    spans: list = [_span_view(s) for s in getattr(trace.data, "spans", []) or []]
-    starts = [s["_startNs"] for s in spans if s["_startNs"]]
-    t0 = min(starts) if starts else 0
-    for s in spans:
-        s["startMs"] = ((s["_startNs"] - t0) / 1e6) if s["_startNs"] else 0
-        del s["_startNs"]
-    total = None
-    if spans:
-        total = max((s["startMs"] + (s["durationMs"] or 0)) for s in spans)
-    return {"trace_id": trace_id, "spans": spans, "totalMs": total}
-
-
 async def _run_turn(
     message: str, session_id: Optional[str], user_id: Optional[str], mode: str
 ) -> str:
@@ -874,7 +616,7 @@ async def _run_turn(
     stale flag first so a previous turn's Stop/timeout never kills this one.
 
     ``mode`` (chat|research|deep) selects the execution depth; it's also set on the
-    _CURRENT_MODE contextvar by the caller so it propagates into the worker thread.
+    CURRENT_MODE contextvar by the caller so it propagates into the worker thread.
     """
     cancel.clear(session_id)
     task = asyncio.ensure_future(
@@ -896,15 +638,15 @@ async def _run_turn(
 async def invoke_agent(request: ResponsesAgentRequest) -> ResponsesAgentResponse:
     # The conversation layer (and crew kickoff) is synchronous and must not block
     # to run from a live event loop — offload it to a worker thread.
-    message = _latest_user_message(request)
+    message = latest_user_message(request)
     # Capture session + user identity ON the request thread (the forwarded
     # headers are gone inside asyncio.to_thread); respond() tags the trace.
     session_id = get_session_id(request)
     user_id = get_user_id(request)
     # Answer depth (chat|research|deep); set on the contextvar so it propagates
     # into the worker thread where the crew is built.
-    mode = _extract_mode(request)
-    _CURRENT_MODE.set(mode)
+    mode = extract_mode(request)
+    CURRENT_MODE.set(mode)
     try:
         output_text = await _run_turn(message, session_id, user_id, mode)
         # Compose the A2UI surface OFF this request's critical path (Databricks
@@ -912,7 +654,7 @@ async def invoke_agent(request: ResponsesAgentRequest) -> ResponsesAgentResponse
         _schedule_a2ui(message, output_text, session_id)
     finally:
         progress.clear(session_id)  # the turn is done — drop the live status
-    return ResponsesAgentResponse(output=[_message_item(output_text)])
+    return ResponsesAgentResponse(output=[message_item(output_text)])
 
 
 @stream()
@@ -921,11 +663,11 @@ async def stream_agent(
 ) -> AsyncGenerator[ResponsesAgentStreamEvent, None]:
     # The conversation runs to completion before producing the final answer, so the
     # stream emits a single terminal output item rather than incremental tokens.
-    message = _latest_user_message(request)
+    message = latest_user_message(request)
     session_id = get_session_id(request)
     user_id = get_user_id(request)
-    mode = _extract_mode(request)
-    _CURRENT_MODE.set(mode)
+    mode = extract_mode(request)
+    CURRENT_MODE.set(mode)
     try:
         output_text = await _run_turn(message, session_id, user_id, mode)
         # Surface composed out-of-band (see invoke_agent); the UI polls /a2ui/{id}.
@@ -934,5 +676,5 @@ async def stream_agent(
         progress.clear(session_id)  # the turn is done — drop the live status
     yield ResponsesAgentStreamEvent(
         type="response.output_item.done",
-        item=_message_item(output_text),
+        item=message_item(output_text),
     )

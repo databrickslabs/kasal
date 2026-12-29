@@ -15,7 +15,6 @@ from src.dependencies.providers import SessionDep
 from src.repositories.execution_history_repository import ExecutionHistoryRepository
 from src.repositories.execution_logs_repository import ExecutionLogsRepository
 from src.schemas.execution_history import (
-    DeleteResponse,
     ExecutionHistoryItem,
     ExecutionHistoryList,
     ExecutionOutput,
@@ -23,6 +22,7 @@ from src.schemas.execution_history import (
     ExecutionOutputDebugList,
     ExecutionOutputList,
 )
+from src.services.execution.history_deletion import ExecutionDeletionMixin
 from src.services.execution.listing import result_preview
 from src.services.execution.stored_inputs import mask_run_inputs
 
@@ -54,8 +54,11 @@ def _summary_item(row: Any) -> ExecutionHistoryItem:
     )
 
 
-class ExecutionHistoryService:
-    """Service for accessing and managing execution history."""
+class ExecutionHistoryService(ExecutionDeletionMixin):
+    """Service for accessing and managing execution history.
+
+    The delete paths live in ``history_deletion.ExecutionDeletionMixin``.
+    """
 
     def __init__(
         self,
@@ -396,300 +399,6 @@ class ExecutionHistoryService:
             logger.error(
                 f"Error retrieving debug outputs for execution {execution_id}: {str(e)}"
             )
-            raise
-
-    async def delete_all_executions(
-        self, group_ids: Optional[List[str]] = None
-    ) -> DeleteResponse:
-        """
-        Delete all executions and their associated data for specified groups.
-
-        Args:
-            group_ids: List of group IDs to filter deletions. If provided, only
-                      executions belonging to these groups will be deleted.
-                      This ensures tenant isolation - users can only delete
-                      executions from their own groups.
-
-        Returns:
-            DeleteResponse with information about the deleted data
-        """
-        try:
-            group_filter_msg = (
-                f" for groups {group_ids}" if group_ids else " (all groups)"
-            )
-            logger.info(
-                f"Attempting to delete all executions and their associated data{group_filter_msg}"
-            )
-
-            # Import services here to avoid circular imports
-            from src.services.execution.logs.writer import ExecutionLogsService
-            from src.services.recipes.recipes import WorkflowRecipeService
-            from src.services.trace import ExecutionTraceService
-
-            # Create service instances
-            trace_service = ExecutionTraceService(self.session)
-            logs_service = ExecutionLogsService(self.session)
-            recipe_service = WorkflowRecipeService(self.session)
-
-            # Recipes are distilled FROM these runs: they keep pointing at
-            # source_job_ids that are about to stop existing, and keep feeding
-            # exemplars into crew generation from crews the user believes they
-            # erased. Their trial ledger measures the same runs. Both go with
-            # the history. Done BEFORE the no-executions early return below, so
-            # a library left behind by an earlier delete can still be cleared.
-            recipe_counts = await recipe_service.delete_for_groups(
-                group_ids if group_ids else None
-            )
-
-            # Get job_ids for the group first (needed to delete related data)
-            if group_ids and len(group_ids) > 0:
-                job_ids = await self.history_repo.get_job_ids_for_groups(group_ids)
-
-                if not job_ids:
-                    # The request session commits on the way out, so the recipe
-                    # deletion above still lands.
-                    return DeleteResponse(
-                        success=True,
-                        message=(
-                            "No executions found for the specified groups. "
-                            f"Deleted {recipe_counts['recipe_count']} recipes and "
-                            f"{recipe_counts['trial_count']} recipe trials."
-                        ),
-                    )
-
-                # Delete traces for these job_ids
-                trace_count = 0
-                for job_id in job_ids:
-                    trace_count += await trace_service.repository.delete_by_job_id(
-                        job_id
-                    )
-
-                # Delete logs for these job_ids
-                log_count = 0
-                for job_id in job_ids:
-                    log_count += await logs_service.delete_by_execution_id(job_id)
-            else:
-                # Delete all traces (no group filtering)
-                trace_count = await trace_service.repository.delete_all()
-                # Delete all logs
-                log_count = await logs_service.delete_all_logs()
-
-            # Delete executions and associated data (with group filtering)
-            result = await self.history_repo.delete_all_executions(group_ids=group_ids)
-
-            # Clear in-memory executions from ExecutionService and KasalExecutionService
-            # Note: For group-filtered deletes, we only clear matching job_ids
-            from src.services.execution.kasal_service import (
-                executions as crewai_executions,
-            )
-            from src.services.execution.run_records import RunRecordService
-
-            if group_ids and len(group_ids) > 0:
-                # Only clear in-memory executions that match the deleted job_ids
-                execution_count_before = 0
-                crewai_execution_count_before = 0
-                for job_id in job_ids:
-                    if job_id in RunRecordService.executions:
-                        del RunRecordService.executions[job_id]
-                        execution_count_before += 1
-                    if job_id in crewai_executions:
-                        del crewai_executions[job_id]
-                        crewai_execution_count_before += 1
-            else:
-                # Clear all in-memory executions
-                execution_count_before = len(RunRecordService.executions)
-                crewai_execution_count_before = len(crewai_executions)
-                RunRecordService.executions.clear()
-                crewai_executions.clear()
-
-            logger.info(
-                f"Cleared {execution_count_before} in-memory executions from ExecutionService"
-            )
-            logger.info(
-                f"Cleared {crewai_execution_count_before} in-memory executions from KasalExecutionService"
-            )
-
-            return DeleteResponse(
-                success=True,
-                message=f"Deleted {result['run_count']} executions, {result['task_status_count']} task statuses, "
-                f"{result['error_trace_count']} error traces, {log_count} logs, {trace_count} traces, "
-                f"{recipe_counts['recipe_count']} recipes, {recipe_counts['trial_count']} recipe trials, "
-                f"and {execution_count_before + crewai_execution_count_before} in-memory executions.",
-            )
-
-        except SQLAlchemyError as e:
-            logger.error(f"Database error deleting all executions: {str(e)}")
-            raise
-        except Exception as e:
-            logger.error(f"Error deleting all executions: {str(e)}")
-            raise
-
-    async def delete_execution(
-        self, execution_id: int, group_ids: Optional[List[str]] = None
-    ) -> Optional[DeleteResponse]:
-        """
-        Delete a specific execution and its associated data.
-
-        Args:
-            execution_id: ID of the execution to delete
-            group_ids: List of group IDs for tenant filtering. The execution is
-                only deleted if it belongs to one of these groups; otherwise the
-                lookup returns None and the caller gets a 404 (cross-tenant
-                deletes are denied).
-
-        Returns:
-            DeleteResponse with information about the deleted data
-        """
-        try:
-            logger.info(
-                f"Attempting to delete execution {execution_id} and its associated data"
-            )
-
-            # First get the job_id (group-scoped: returns None if not in the caller's groups)
-            run = await self.history_repo.get_execution_by_id(
-                execution_id, group_ids=group_ids
-            )
-            if not run:
-                return None
-
-            job_id = run.job_id
-
-            # Import services here to avoid circular imports
-            from src.services.execution.logs.writer import ExecutionLogsService
-            from src.services.trace import ExecutionTraceService
-
-            # Create service instances
-            trace_service = ExecutionTraceService(self.session)
-            logs_service = ExecutionLogsService(self.session)
-
-            # Delete associated traces first (to avoid foreign key constraint violations)
-            # For now we need to access the repository directly since ExecutionTraceService
-            # doesn't have a public delete_by_job_id method yet. This should be refactored.
-            trace_count = await trace_service.repository.delete_by_job_id(job_id)
-
-            # Delete execution logs
-            output_count = await logs_service.delete_by_execution_id(job_id)
-
-            # Delete execution using repository (after dependent records are gone)
-            # None: the row went between the lookup and the delete.
-            result = await self.history_repo.delete_execution(execution_id) or {}
-
-            # Clear in-memory execution from ExecutionService and KasalExecutionService
-            from src.services.execution.kasal_service import (
-                executions as crewai_executions,
-            )
-            from src.services.execution.run_records import RunRecordService
-
-            # Remove from ExecutionService memory
-            if job_id in RunRecordService.executions:
-                del RunRecordService.executions[job_id]
-                logger.info(f"Removed execution {job_id} from ExecutionService memory")
-
-            # Remove from KasalExecutionService memory
-            if job_id in crewai_executions:
-                del crewai_executions[job_id]
-                logger.info(
-                    f"Removed execution {job_id} from KasalExecutionService memory"
-                )
-
-            return DeleteResponse(
-                success=True,
-                message=f"Deleted execution {execution_id} (job_id: {job_id}), "
-                f"{result['task_status_count']} task statuses, "
-                f"{result['error_trace_count']} error traces, "
-                f"{trace_count} traces, and {output_count} logs.",
-            )
-
-        except SQLAlchemyError as e:
-            logger.error(f"Database error deleting execution {execution_id}: {str(e)}")
-            raise
-        except Exception as e:
-            logger.error(f"Error deleting execution {execution_id}: {str(e)}")
-            raise
-
-    async def delete_execution_by_job_id(
-        self, job_id: str, group_ids: Optional[List[str]] = None
-    ) -> Optional[DeleteResponse]:
-        """
-        Delete a specific execution and its associated data by job_id (UUID).
-
-        Args:
-            job_id: The job_id (UUID) of the execution
-            group_ids: List of group IDs for tenant filtering. The execution is
-                only deleted if it belongs to one of these groups; otherwise the
-                lookup returns None and the caller gets a 404 (cross-tenant
-                deletes are denied).
-
-        Returns:
-            DeleteResponse with information about the deleted data
-        """
-        try:
-            logger.info(
-                f"Attempting to delete execution with job_id {job_id} and its associated data"
-            )
-
-            # Check if the execution exists (group-scoped: None if not in the caller's groups)
-            run = await self.history_repo.get_execution_by_job_id(
-                job_id, group_ids=group_ids
-            )
-            if not run:
-                return None
-
-            execution_id = run.id
-
-            # Import services here to avoid circular imports
-            from src.services.execution.logs.writer import ExecutionLogsService
-            from src.services.trace import ExecutionTraceService
-
-            # Create service instances
-            trace_service = ExecutionTraceService(self.session)
-            logs_service = ExecutionLogsService(self.session)
-
-            # Delete associated traces first (to avoid foreign key constraint violations)
-            # For now we need to access the repository directly since ExecutionTraceService
-            # doesn't have a public delete_by_job_id method yet. This should be refactored.
-            trace_count = await trace_service.repository.delete_by_job_id(job_id)
-
-            # Delete execution logs
-            output_count = await logs_service.delete_by_execution_id(job_id)
-
-            # Delete execution using repository (after dependent records are gone)
-            # None: the row went between the lookup and the delete.
-            result = await self.history_repo.delete_execution_by_job_id(job_id) or {}
-
-            # Clear in-memory execution from ExecutionService and KasalExecutionService
-            from src.services.execution.kasal_service import (
-                executions as crewai_executions,
-            )
-            from src.services.execution.run_records import RunRecordService
-
-            # Remove from ExecutionService memory
-            if job_id in RunRecordService.executions:
-                del RunRecordService.executions[job_id]
-                logger.info(f"Removed execution {job_id} from ExecutionService memory")
-
-            # Remove from KasalExecutionService memory
-            if job_id in crewai_executions:
-                del crewai_executions[job_id]
-                logger.info(
-                    f"Removed execution {job_id} from KasalExecutionService memory"
-                )
-
-            return DeleteResponse(
-                success=True,
-                message=f"Deleted execution {execution_id} (job_id: {job_id}), "
-                f"{result['task_status_count']} task statuses, "
-                f"{result['error_trace_count']} error traces, "
-                f"{trace_count} traces, and {output_count} logs.",
-            )
-
-        except SQLAlchemyError as e:
-            logger.error(
-                f"Database error deleting execution with job_id {job_id}: {str(e)}"
-            )
-            raise
-        except Exception as e:
-            logger.error(f"Error deleting execution with job_id {job_id}: {str(e)}")
             raise
 
     async def get_execution_by_job_id(

@@ -6,8 +6,8 @@ This module has no CLI argument parsing or process-exit behavior.
 
 This module is the facade. The extraction and derivation helpers live in sibling
 modules (``execute_queries``, ``admin_parse``, ``tmdl_model``, ``column_rules``,
-``measure_derivations``, ``visual_synonyms``, ``pbi_shared``) and are re-exported
-here, so ``pipeline_config.<name>`` keeps working. The token helpers, the Admin
+``measure_derivations``, ``visual_synonyms``, ``pbi_shared``, ``config_skeleton``) and are
+re-exported here, so ``pipeline_config.<name>`` keeps working. The token helpers, the Admin
 Scanner call, the report-definition extraction and ``build_config`` stay here.
 """
 
@@ -15,9 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
-import re
 import time
-from collections import defaultdict
 from typing import Any, cast
 
 __all__ = [
@@ -77,6 +75,9 @@ if __package__:
         derive_parameter_defaults,
         derive_period_dims,
     )
+    from .config_skeleton import _build_fact_join_map_skeleton
+    from .config_skeleton import _detect_cwc_filter_column as _detect_cwc_filter_column
+    from .config_skeleton import _identify_fact_tables, human_input_keys
     from .custom_function_resolution import derive_fx_otckpi_resolutions
     from .execute_queries import _execute_queries as _execute_queries
     from .execute_queries import _row_get as _row_get
@@ -209,6 +210,11 @@ else:
     derive_name_prefixes = _column_rules_mod.derive_name_prefixes
     derive_parameter_defaults = _column_rules_mod.derive_parameter_defaults
     derive_period_dims = _column_rules_mod.derive_period_dims
+    _skeleton_mod = _load_sibling("kasal_config_skeleton_cli", "config_skeleton.py")
+    _identify_fact_tables = _skeleton_mod._identify_fact_tables
+    _build_fact_join_map_skeleton = _skeleton_mod._build_fact_join_map_skeleton
+    _detect_cwc_filter_column = _skeleton_mod._detect_cwc_filter_column
+    human_input_keys = _skeleton_mod.human_input_keys
     _measure_mod = _load_sibling(
         "kasal_measure_derivations_cli", "measure_derivations.py"
     )
@@ -515,7 +521,7 @@ def build_config(
     config.update(_column_keys(relationships, admin_tables))
 
     # ── Human-input keys (TODO markers) ──────────────────────────
-    config.update(_human_input_keys(measures, admin_tables, switch_decomps))
+    config.update(human_input_keys(measures, admin_tables, switch_decomps))
 
     # ── Final pass: resolve {catalog}/{schema} placeholders ───────────
     # Several derivers (enrichment join sources, mapping-only source tables)
@@ -636,37 +642,6 @@ def _column_keys(
     return keys
 
 
-def _human_input_keys(
-    measures: list[dict],
-    admin_tables: dict[str, dict],
-    switch_decomps: dict[str, list[dict]],
-) -> dict[str, object]:
-    """Config keys 21 – 26: the keys a reviewer must fill in, seeded with TODO markers or
-    heuristic guesses."""
-    # 21. percentage_multiplier_patterns
-    return {
-        "percentage_multiplier_patterns": [
-            "TODO: regex for measures needing *100 (e.g., turnover(?!.*_bp$))"
-        ],
-        # 22. budget_suffix
-        "budget_suffix": _detect_budget_suffix(measures),
-        # 23. cwc_filter_column
-        "cwc_filter_column": _detect_cwc_filter_column(measures, admin_tables),
-        # 24. switch_join_alias
-        "switch_join_alias": (
-            "TODO: SWITCH decomposition join alias" if switch_decomps else None
-        ),
-        # 25. switch_join_col
-        "switch_join_col": (
-            "TODO: SWITCH decomposition join column" if switch_decomps else None
-        ),
-        # 26. manual_overrides
-        "manual_overrides": _build_manual_overrides_skeleton(
-            _find_complex_measures(measures)
-        ),
-    }
-
-
 def _resolve_catalog_schema_placeholders(obj: Any, catalog: str, schema: str) -> Any:
     """Recursively replace ``{catalog}``/``{schema}`` tokens in all config
     strings with the real target catalog/schema. Leaves everything else
@@ -683,157 +658,3 @@ def _resolve_catalog_schema_placeholders(obj: Any, catalog: str, schema: str) ->
     if isinstance(obj, list):
         return [_resolve_catalog_schema_placeholders(v, catalog, schema) for v in obj]
     return obj
-
-
-def _identify_fact_tables(
-    relationships: list[dict],
-    admin_tables: dict[str, dict],
-) -> set[str]:
-    """Identify fact tables (appear on 'many' side of relationships)."""
-    facts: set[str] = set()
-    for rel in relationships:
-        from_card = str(rel.get("from_cardinality", "")).lower()
-        to_card = str(rel.get("to_cardinality", "")).lower()
-
-        if "many" in from_card:
-            facts.add(rel["from_table"])
-        if "many" in to_card:
-            facts.add(rel["to_table"])
-
-    return facts
-
-
-def _build_fact_join_map_skeleton(
-    fact_tables: set[str],
-    relationships: list[dict],
-    measures: list[dict],
-) -> dict[str, dict]:
-    """Build fact_join_map with TODO markers for grain decisions."""
-    fact_join_map: dict[str, dict] = {}
-
-    # Find which dim tables each fact connects to
-    fact_dims: dict[str, list[str]] = defaultdict(list)
-    for rel in relationships:
-        from_card = str(rel.get("from_cardinality", "")).lower()
-        to_card = str(rel.get("to_cardinality", "")).lower()
-
-        if "many" in to_card and "one" in from_card:
-            fact_dims[rel["to_table"]].append(rel["from_table"])
-        elif "many" in from_card and "one" in to_card:
-            fact_dims[rel["from_table"]].append(rel["to_table"])
-
-    # Find measures per fact table
-    fact_measures: dict[str, list[str]] = defaultdict(list)
-    for m in measures:
-        table = m.get("table_name", "")
-        if table in fact_tables:
-            fact_measures[table].append(m["measure_name"])
-
-    for fact in sorted(fact_tables):
-        dims = fact_dims.get(fact, [])
-        ms = fact_measures.get(fact, [])
-        fact_join_map[fact] = {
-            "alias": to_snake_case(fact),
-            "join_key": (
-                f"TODO: grain decision — {fact} connects to dims "
-                f"[{', '.join(dims[:5])}], has measures "
-                f"[{', '.join(ms[:5])}]"
-            ),
-        }
-
-    return fact_join_map
-
-
-def _detect_budget_suffix(measures: list[dict]) -> str:
-    """Heuristic: look for BP/RE/FC suffixes in measure names."""
-    bp_count = 0
-    re_count = 0
-    fc_count = 0
-
-    for m in measures:
-        name = m.get("measure_name", "").upper()
-        dax = (m.get("expression", "") or "").upper()
-        if "_BP" in name or "B000" in dax or "BUDGET" in name:
-            bp_count += 1
-        if "_RE" in name or "'RE'" in dax:
-            re_count += 1
-        if "_FC" in name or "FORECAST" in name:
-            fc_count += 1
-
-    if bp_count > 0:
-        return "_bp"
-    if re_count > 0:
-        return "_re"
-    if fc_count > 0:
-        return "_fc"
-    return "TODO: budget variant suffix (e.g., _bp, _re, _fc)"
-
-
-def _detect_cwc_filter_column(
-    measures: list[dict],
-    admin_tables: dict[str, dict],
-) -> str:
-    """Heuristic: look for CWC or work-center-type filter columns."""
-    # Check measure DAX for common filter patterns
-    for m in measures:
-        dax = m.get("expression", "") or ""
-        # Look for cwc_type, wc_type, bic_cwc_type patterns
-        cwc_match = re.search(r"(\w*cwc[_\s]*type\w*)", dax, re.IGNORECASE)
-        if cwc_match:
-            return to_snake_case(cwc_match.group(1))
-
-    # Check admin tables for columns matching CWC pattern
-    for tbl in admin_tables.values():
-        for col in tbl.get("columns", []):
-            name = col["name"].lower()
-            if "cwc" in name and "type" in name:
-                return to_snake_case(col["name"])
-
-    return "TODO: CWC filter column if applicable"
-
-
-def _find_complex_measures(measures: list[dict]) -> list[dict]:
-    """Identify measures too complex for auto-translation (need manual override)."""
-    complex_measures: list[dict] = []
-
-    complex_patterns = [
-        r"CALCULATE\s*\(",
-        r"FILTER\s*\(\s*ALL",
-        r"SUMX\s*\(",
-        r"RANKX\s*\(",
-        r"TOPN\s*\(",
-        r"EARLIER\s*\(",
-        r"USERELATIONSHIP\s*\(",
-        r"CROSSJOIN\s*\(",
-    ]
-    complex_re = re.compile("|".join(complex_patterns), re.IGNORECASE)
-
-    for m in measures:
-        dax = m.get("expression", "") or ""
-        if not dax:
-            continue
-        if complex_re.search(dax):
-            complex_measures.append(m)
-
-    return complex_measures
-
-
-def _build_manual_overrides_skeleton(
-    complex_measures: list[dict],
-) -> dict[str, list[dict]]:
-    """Build manual_overrides with TODO markers for complex measures."""
-    overrides: dict[str, list[dict]] = defaultdict(list)
-
-    for m in complex_measures:
-        table = m.get("table_name", "unknown")
-        dax = m.get("expression", "") or ""
-        snippet = dax[:200] + ("..." if len(dax) > 200 else "")
-        overrides[table].append(
-            {
-                "name": to_snake_case(m["measure_name"]),
-                "expr": f"TODO: complex measure '{m['measure_name']}' — DAX: {snippet}",
-                "comment": m.get("description", "") or m["measure_name"],
-            }
-        )
-
-    return dict(overrides)

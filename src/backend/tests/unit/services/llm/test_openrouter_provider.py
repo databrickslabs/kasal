@@ -38,7 +38,7 @@ def _patches(config, key="or-key"):
             new_callable=AsyncMock,
             return_value=key,
         ),
-        patch("src.services.llm.manager.LLM"),
+        patch("src.services.llm.llm_builders.LLM"),
     )
 
 

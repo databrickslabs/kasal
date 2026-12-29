@@ -151,7 +151,7 @@ User context, group isolation, and authorization controls.
 
 - Kasal does not authenticate users itself. A reverse proxy does, and `utils/request_identity.py` is the one place that reads the identity it forwards. Inside Databricks Apps only `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Access-Token` are trusted, and `UntrustedIdentityHeadersMiddleware` strips `X-Auth-Request-*` headers.
 - `get_group_context` (`dependencies/providers.py`) turns the identity into a `GroupContext`. A request without an identity gets 401.
-- For local development, `LOCAL_DEV_AUTH` (set by `run.sh`) injects a development identity through `LocalDevAuthMiddleware` in `main.py`.
+- For local development, `LOCAL_DEV_AUTH` (set by `run.sh`) injects a development identity through `LocalDevAuthMiddleware` (`core/local_dev_auth.py`, installed in `main.py`).
 - Role checks live in `utils/permissions.py`; admin-only routes use `dependencies/admin_auth.py`.
 
 For the full security model, see [Security](./SECURITY.md).

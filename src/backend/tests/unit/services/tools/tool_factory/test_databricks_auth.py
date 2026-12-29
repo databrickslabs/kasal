@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from src.utils.auth_store import AuthStoreNotRegistered
+
 from .support import make_factory, mock_tool_cls, tool_info
 
 
@@ -27,7 +29,7 @@ class TestValidateDatabricksAuthExtended:
             patch(
                 "src.utils.databricks_auth.get_auth_context",
                 new_callable=AsyncMock,
-                side_effect=Exception("no auth"),
+                return_value=None,  # its contract: no credential is None, never a raise
             ),
             patch("src.db.session.routed_scoped_session") as mock_sess_ctx,
             patch(
@@ -60,7 +62,7 @@ class TestValidateDatabricksAuthExtended:
             patch(
                 "src.utils.databricks_auth.get_auth_context",
                 new_callable=AsyncMock,
-                side_effect=Exception("no auth"),
+                return_value=None,  # its contract: no credential is None, never a raise
             ),
             patch("src.db.session.routed_scoped_session") as mock_sess_ctx,
             patch(
@@ -88,7 +90,7 @@ class TestValidateDatabricksAuthExtended:
             patch(
                 "src.utils.databricks_auth.get_auth_context",
                 new_callable=AsyncMock,
-                side_effect=Exception("no auth"),
+                return_value=None,  # its contract: no credential is None, never a raise
             ),
             patch("src.db.session.routed_scoped_session") as mock_sess_ctx,
             patch(
@@ -115,7 +117,7 @@ class TestValidateDatabricksAuthFallbacks:
             patch(
                 "src.utils.databricks_auth.get_auth_context",
                 new_callable=AsyncMock,
-                side_effect=Exception("no unified auth"),
+                return_value=None,  # its contract: no credential is None, never a raise
             ),
             patch("src.db.session.routed_scoped_session") as mock_sess_ctx,
         ):
@@ -132,19 +134,18 @@ class TestValidateDatabricksAuthFallbacks:
         )
 
     @pytest.mark.asyncio
-    async def test_outer_exception_returns_false(self):
-        """Outer exception in _validate_databricks_auth returns (False, error msg)."""
+    async def test_an_unregistered_auth_store_fails_closed(self):
+        """The one error get_auth_context raises propagates: a process that never
+        registered the auth store must not read as "no credential"."""
         f = make_factory()
 
-        # Make get_auth_context import fail in an unexpected way
         with patch(
             "src.utils.databricks_auth.get_auth_context",
-            side_effect=TypeError("unexpected error"),
+            new_callable=AsyncMock,
+            side_effect=AuthStoreNotRegistered("not registered"),
         ):
-            valid, msg = await f._validate_databricks_auth()
-
-        # The outer except catches TypeError
-        assert valid is False
+            with pytest.raises(AuthStoreNotRegistered):
+                await f._validate_databricks_auth()
 
     @pytest.mark.asyncio
     async def test_no_auth_method_returns_false_with_message(self):
@@ -155,7 +156,7 @@ class TestValidateDatabricksAuthFallbacks:
             patch(
                 "src.utils.databricks_auth.get_auth_context",
                 new_callable=AsyncMock,
-                side_effect=Exception("no auth"),
+                return_value=None,  # its contract: no credential is None, never a raise
             ),
             patch("src.db.session.routed_scoped_session") as mock_sess_ctx,
             patch(

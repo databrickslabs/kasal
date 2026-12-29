@@ -3,6 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 
 class TestRunHousekeeping:
@@ -81,7 +82,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             from contextlib import asynccontextmanager
@@ -156,7 +157,7 @@ class TestRunHousekeeping:
                 return_value=3,
             ),
             _patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "sqlite"
@@ -200,7 +201,7 @@ class TestRunHousekeeping:
         mock_session.execute = AsyncMock(side_effect=Exception("Connection lost"))
 
         with patch(
-            "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+            "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
         ):
             result = await service.run_housekeeping("2025-01-01")
 
@@ -249,7 +250,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "postgres"
@@ -294,7 +295,7 @@ class TestRunHousekeeping:
         # VACUUM now runs on an AUTOCOMMIT connection (not session.execute) and raises.
         vacuum_conn = AsyncMock()
         vacuum_conn.exec_driver_sql = AsyncMock(
-            side_effect=RuntimeError("VACUUM locked")
+            side_effect=OperationalError("VACUUM", {}, Exception("database is locked"))
         )
         mock_session.connection = AsyncMock(return_value=vacuum_conn)
 
@@ -320,7 +321,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "sqlite"
@@ -374,7 +375,7 @@ class TestRunHousekeeping:
                 new=_hitl_delete,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "postgres"
@@ -428,7 +429,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "postgres"
@@ -480,7 +481,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = "postgres"
@@ -544,7 +545,7 @@ class TestRunHousekeeping:
                 return_value=0,
             ),
             patch(
-                "src.services.databricks.lakebase.management.DatabaseBackupRepository"
+                "src.services.databricks.lakebase.housekeeping.DatabaseBackupRepository"
             ) as MockBackupRepo,
         ):
             MockBackupRepo.get_database_type.return_value = db_type

@@ -6,6 +6,10 @@ including retrieving and managing model configurations.
 
 PERFORMANCE: Uses TTL caching for group-scoped model queries with automatic
 invalidation on mutations. See src/core/cache.py for cache implementation.
+
+A workspace's view of the catalog (global rows with its own overrides, and the
+toggles) lives in ``model_overrides``; this module keeps CRUD, the run-time
+resolution of one model (``get_model_config``) and the local fallback.
 """
 
 import asyncio
@@ -16,14 +20,14 @@ from urllib.parse import urlparse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.cache import endpoint_health_cache, model_config_cache
-from src.core.exceptions import ForbiddenError, KasalError
+from src.core.exceptions import KasalError
 from src.core.logger import LoggerManager
 from src.models.model_config import ModelConfig
 from src.repositories.model_config_repository import ModelConfigRepository
 from src.schemas.model_config import ModelConfigCreate, ModelConfigUpdate
 from src.services.llm.endpoints import SELF_HOSTED_DEFAULTS, model_api_base
 from src.services.settings.api_keys import ApiKeysService
-from src.utils.user_context import GroupContext
+from src.services.settings.model_overrides import GroupModelOverridesMixin
 
 logger = LoggerManager.get_instance().crew
 
@@ -59,21 +63,6 @@ _HOSTED_RANK = 3
 # How long to wait for a TCP connect when probing a self-hosted endpoint. Long
 # enough for a LAN box, short enough that a dead host costs a blink.
 _PROBE_TIMEOUT_SECONDS = 0.75
-
-#: Columns a group's override row copies from the catalog row it overrides.
-_OVERRIDE_COPY_FIELDS = (
-    "key",
-    "name",
-    "provider",
-    "temperature",
-    "context_window",
-    "max_output_tokens",
-    "extended_thinking",
-    "thinking_budget_tokens",
-    "reasoning_effort",
-    "params",
-    "unsupported_params",
-)
 
 
 async def _endpoint_reachable(url: str) -> bool:
@@ -125,8 +114,12 @@ async def _endpoint_reachable(url: str) -> bool:
     return reachable
 
 
-class ModelConfigService:
-    """Service for model configuration operations."""
+class ModelConfigService(GroupModelOverridesMixin):
+    """Service for model configuration operations.
+
+    The workspace view of the catalog (overrides, toggles) comes from
+    ``GroupModelOverridesMixin`` in ``model_overrides``.
+    """
 
     def __init__(self, session: AsyncSession, group_id: Optional[str] = None):
         """
@@ -511,39 +504,6 @@ class ModelConfigService:
         return row, definition
 
     @staticmethod
-    def _overlay(definition: ModelConfig, override: ModelConfig) -> ModelConfig:
-        """The catalog row as one group sees it: its definition, the group's
-        ``enabled`` (and the override's id and group, which identify it).
-
-        A new, transient object that is never added to a session, so reading
-        it can never write to either row.
-        """
-        columns = ModelConfig.__table__.columns.keys()
-        view = ModelConfig(**{c: getattr(definition, c, None) for c in columns})
-        view.id = override.id
-        view.group_id = override.group_id
-        view.enabled = override.enabled
-        return view
-
-    @classmethod
-    def _effective(
-        cls, rows: List[ModelConfig], group_id: Optional[str]
-    ) -> List[ModelConfig]:
-        """One model per key as ``group_id`` sees it.
-
-        The global row, with the group's own override (its ``enabled``) laid
-        over it; a key only the group has is its own row. Rows of any other
-        group are ignored, so ``rows`` may hold more than the group's scope.
-        """
-        by_key: Dict[str, ModelConfig] = {m.key: m for m in rows if m.group_id is None}
-        if group_id:
-            for m in rows:
-                if m.group_id == group_id:
-                    base = by_key.get(m.key)
-                    by_key[m.key] = cls._overlay(base, m) if base is not None else m
-        return list(by_key.values())
-
-    @staticmethod
     def _as_config(m: ModelConfig) -> Dict[str, Any]:
         """Model row -> the config dict shape get_model_config returns.
 
@@ -653,204 +613,3 @@ class ModelConfigService:
             "either an unreachable self-hosted endpoint or missing an API key."
         )
         return None
-
-    # Group-aware methods for multi-tenant support
-
-    async def find_all_for_group(
-        self, group_context: GroupContext
-    ) -> List[ModelConfig]:
-        """
-        Get all model configurations for a specific group.
-
-        PERFORMANCE: Uses TTL cache (5 min) to reduce database queries.
-        Cache is automatically invalidated when model configs are mutated.
-
-        Shows:
-        1. Default models (group_id = null) - visible to everyone
-        2. The CURRENT workspace's models (``primary_group_id``: the selected
-           workspace, or where a no-selection request creates its data)
-        3. If a model has both default and group versions, the group version takes precedence
-
-        The query is scoped to exactly the group the cache is keyed by. It used
-        to merge every id in ``group_ids`` under the primary id's key, so a
-        no-selection (union) request cached workspace B's models and disables
-        as workspace A's list, and Auto picked from it (audit V5-2).
-
-        Args:
-            group_context: Group context with group IDs
-
-        Returns:
-            List of model configurations for the group
-        """
-        # The cache key IS the query scope: one workspace, or the defaults.
-        scope_group_id = group_context.primary_group_id if group_context else None
-        cache_group_id = scope_group_id or "__default__"
-
-        # =========================================================================
-        # TTL CACHE: Check cache first
-        # =========================================================================
-        cached_models: Optional[List[ModelConfig]] = await model_config_cache.get(
-            cache_group_id, "models"
-        )
-        if cached_models is not None:
-            logger.info(
-                f"[CACHE HIT] Returning {len(cached_models)} cached models for group {cache_group_id}"
-            )
-            return cached_models
-
-        # Cache miss - fetch from database
-        logger.info(
-            f"[CACHE MISS] Fetching models from database for group {cache_group_id}"
-        )
-        all_models = await self.repository.find_all()
-
-        # Without a group, the default models only; else with its overrides.
-        result = self._effective(all_models, scope_group_id)
-
-        # =========================================================================
-        # CACHE: Store result for future requests
-        # =========================================================================
-        await model_config_cache.set(cache_group_id, "models", result)
-        logger.info(
-            f"[CACHE SET] Cached {len(result)} models for group {cache_group_id}"
-        )
-
-        return result
-
-    async def find_enabled_models_for_group(
-        self, group_context: GroupContext
-    ) -> List[ModelConfig]:
-        """
-        Get all enabled model configurations for a specific group.
-
-        Applies group overrides first, then filters by enabled. This ensures that
-        a workspace-level disable will properly hide a model even if the global
-        default is enabled.
-
-        Args:
-            group_context: Group context with group IDs
-
-        Returns:
-            List of enabled model configurations effective for the group
-        """
-        # First compute the effective models for the group (with overrides applied)
-        effective_models = await self.find_all_for_group(group_context)
-
-        # Then filter to only enabled ones
-        return [m for m in effective_models if getattr(m, "enabled", True)]
-
-    async def find_all_global(self) -> List[ModelConfig]:
-        """Return all global (system-wide) model configurations (group_id is None)."""
-        return await self.repository.find_all_global()
-
-    async def toggle_global_enabled(
-        self, key: str, enabled: bool
-    ) -> Optional[ModelConfig]:
-        """Toggle enabled on the global model by key (does not create group override)."""
-        updated = await self.repository.toggle_global_enabled(key, enabled)
-        if not updated:
-            return None
-
-        # Invalidate entire cache since global models affect all groups
-        await model_config_cache.clear()
-        logger.info("[CACHE INVALIDATE] Model config cache cleared after toggle_global")
-
-        return await self.repository.find_global_by_key(key)
-
-    async def _toggle_target(
-        self, key: str, primary_group_id: Optional[str]
-    ) -> Optional[ModelConfig]:
-        """The row a toggle of ``key`` changes: this group's override, else the global
-        row. Only the CURRENT group counts, never another id in ``group_ids``."""
-        target_model = None
-        default_model = None
-        for model in await self.repository.find_all():
-            if model.key != key:
-                continue
-            if model.group_id is None:
-                default_model = default_model or model
-            elif primary_group_id and model.group_id == primary_group_id:
-                target_model = target_model or model
-        return target_model or default_model
-
-    async def toggle_model_enabled_with_group(
-        self, key: str, enabled: bool, group_context: GroupContext
-    ) -> Optional[ModelConfig]:
-        """
-        Toggle a model for the current group (``primary_group_id``) only.
-
-        The first toggle stores the group's override: a complete copy of the
-        catalog row with the requested ``enabled``. Later toggles flip that
-        row. Only this group resolves it (see ``ModelConfigRepository.
-        find_by_key``), and at run time it contributes only ``enabled``.
-
-        Args:
-            key: Key of the model to toggle
-            enabled: New enabled status
-            group_context: Group context with group IDs
-
-        Returns:
-            Updated model configuration, or None if not found
-
-        Raises:
-            HTTPException: If not authorized or toggle fails
-        """
-        try:
-            # The row this group toggles: its own override of ``key``, else the
-            # global row. The group is the CURRENT one (``primary_group_id``),
-            # never any other id in ``group_ids``.
-            primary_group_id = group_context.primary_group_id if group_context else None
-            target_model = await self._toggle_target(key, primary_group_id)
-
-            if not target_model:
-                logger.warning(f"Model with key {key} not found")
-                return None
-
-            # Must have a valid group context to toggle models
-            if primary_group_id is None or group_context is None:
-                logger.warning(f"No group context provided for toggling model {key}")
-                raise ForbiddenError(detail="Group context required to toggle models")
-
-            if target_model.group_id is None:
-                existing_group_model = await self.repository.find_by_key_and_group(
-                    key, primary_group_id
-                )
-                if not existing_group_model:
-                    # The group's override: a COMPLETE copy of the catalog row
-                    # (a partial one dropped the endpoint, refusals and thinking
-                    # settings), resolved by this group only.
-                    model_data = {
-                        field: getattr(target_model, field, None)
-                        for field in _OVERRIDE_COPY_FIELDS
-                    }
-                    model_data.update(
-                        enabled=enabled,
-                        group_id=primary_group_id,
-                        created_by_email=group_context.group_email,
-                    )
-                    result = await self.repository.create(model_data)
-                    await _invalidate_model_cache(primary_group_id, key)
-                    return result
-
-            # Toggle the group's own override in its group scope
-            await self.repository.toggle_enabled_in_group(
-                key, primary_group_id, enabled
-            )
-            await _invalidate_model_cache(primary_group_id, key)
-            return await self.repository.find_by_key_and_group(key, primary_group_id)
-
-        except KasalError:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to toggle model: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle model: {str(e)}") from e
-
-
-async def _invalidate_model_cache(group_id: str, key: str) -> None:
-    """Drop the cached model list and ``key``'s row for ``group_id``, and the default list."""
-    await model_config_cache.invalidate(group_id, "models")
-    await model_config_cache.invalidate(group_id, f"model:{key}")
-    await model_config_cache.invalidate("__default__", "models")
-    logger.info(
-        f"[CACHE INVALIDATE] Model config cache invalidated for group {group_id}"
-    )

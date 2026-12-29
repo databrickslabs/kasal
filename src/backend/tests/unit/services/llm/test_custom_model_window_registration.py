@@ -10,7 +10,7 @@ budget onto a guess made from the agent rather than the model.
 import pytest
 
 from src.core.llm.transport import LLM_CONTEXT_WINDOW_SIZES
-from src.services.llm.manager import _register_context_window
+from src.services.llm.context_windows import register_context_window
 
 CUSTOM = "Test-Custom-Model-V9"
 
@@ -23,14 +23,14 @@ def _clean_registry():
 
 
 def test_the_row_teaches_the_transport_its_window():
-    _register_context_window(CUSTOM, 131072)
+    register_context_window(CUSTOM, 131072)
 
     assert LLM_CONTEXT_WINDOW_SIZES[CUSTOM] == 131072
 
 
 def test_both_spellings_are_registered():
     """The lookup is by exact key and callers differ on the prefix."""
-    _register_context_window(CUSTOM, 131072)
+    register_context_window(CUSTOM, 131072)
 
     assert LLM_CONTEXT_WINDOW_SIZES[f"openai/{CUSTOM}"] == 131072
 
@@ -39,20 +39,20 @@ def test_both_spellings_are_registered():
 def test_a_window_that_is_not_a_positive_int_is_refused(bad):
     """A wrong window is worse than none: unknown routes through the cautious
     fallbacks, while a lie is budgeted against confidently."""
-    _register_context_window(CUSTOM, bad)
+    register_context_window(CUSTOM, bad)
 
     assert CUSTOM not in LLM_CONTEXT_WINDOW_SIZES
 
 
 def test_registering_twice_is_harmless():
-    _register_context_window(CUSTOM, 131072)
-    _register_context_window(CUSTOM, 131072)
+    register_context_window(CUSTOM, 131072)
+    register_context_window(CUSTOM, 131072)
 
     assert LLM_CONTEXT_WINDOW_SIZES[CUSTOM] == 131072
 
 
 def test_a_nameless_model_is_ignored():
-    _register_context_window("", 131072)
+    register_context_window("", 131072)
 
     assert "" not in LLM_CONTEXT_WINDOW_SIZES
 
@@ -80,7 +80,7 @@ class TestOneWriter:
         assert LLM_CONTEXT_WINDOW_SIZES.get(f"databricks/{name}")
 
     def test_extra_spellings_are_registered_alongside_the_bare_name(self):
-        _register_context_window(CUSTOM, 4096, keys=("databricks/" + CUSTOM,))
+        register_context_window(CUSTOM, 4096, keys=("databricks/" + CUSTOM,))
 
         assert LLM_CONTEXT_WINDOW_SIZES[CUSTOM] == 4096
         assert LLM_CONTEXT_WINDOW_SIZES["databricks/" + CUSTOM] == 4096
@@ -89,7 +89,7 @@ class TestOneWriter:
     def test_a_bad_window_registers_NOTHING_rather_than_a_default(self):
         """The loops defaulted a missing window to 128,000, which is a confident
         lie: the transport budgets against it instead of using its fallbacks."""
-        _register_context_window(CUSTOM, None, keys=("openai/" + CUSTOM,))
+        register_context_window(CUSTOM, None, keys=("openai/" + CUSTOM,))
 
         assert CUSTOM not in LLM_CONTEXT_WINDOW_SIZES
         assert "openai/" + CUSTOM not in LLM_CONTEXT_WINDOW_SIZES

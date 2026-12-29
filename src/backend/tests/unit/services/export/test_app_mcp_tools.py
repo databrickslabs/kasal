@@ -291,16 +291,19 @@ class TestNoCrewaiTools:
     def test_the_app_no_longer_imports_mcpserveradapter(self, app_bundle):
         """Checked as code, not prose — the docstring explaining the change
         names the class it replaced, and should keep doing so."""
-        agent_py = (app_bundle / "agent_server" / "agent.py").read_text("utf-8")
+        server = app_bundle / "agent_server"
+        agent_py = (server / "agent.py").read_text("utf-8")
+        connect_py = (server / "mcp_connect.py").read_text("utf-8")
         used = [
             line.strip()
-            for line in agent_py.splitlines()
+            for line in (agent_py + "\n" + connect_py).splitlines()
             if "MCPServerAdapter" in line
             and not line.strip().startswith(("#", '"'))
             and "``" not in line
         ]
         assert not used, f"MCPServerAdapter is still used: {used}"
-        assert "from agent_server.mcp_tools import open_mcp_server" in agent_py
+        assert "from agent_server.mcp_connect import open_mcp_tools" in agent_py
+        assert "from agent_server.mcp_tools import open_mcp_server" in connect_py
 
     def test_nothing_in_a_kasal_bundle_imports_crewai_tools(self, app_bundle):
         """``runtime_binding`` is exempt: it names crewai only under

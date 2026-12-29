@@ -5,11 +5,13 @@ steps in ``progressive_entities`` call these and then write the result.
 """
 
 import logging
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from src.schemas.genie import GenieSpace
 from src.schemas.task_generation import Agent as TaskGenAgent
 from src.schemas.task_generation import TaskGenerationResponse
 from src.services.generation.crew.progressive_state import (
+    IndexedTask,
     PlanItem,
     Record,
     as_text,
@@ -237,4 +239,77 @@ def build_fallback_task_data(
         "async_execution": False,
         "human_input": False,
         "llm_guardrail": None,
+    }
+
+
+def group_tasks(
+    plan_tasks: List[PlanItem],
+) -> Tuple[Dict[str, List[IndexedTask]], List[IndexedTask]]:
+    """Split the plan's tasks by assigned agent (lower-cased), plus the unassigned ones.
+
+    Each task keeps its position in the plan.
+    """
+    tasks_by_agent: Dict[str, List[IndexedTask]] = {}
+    unassigned: List[IndexedTask] = []
+    for index, task_plan in enumerate(plan_tasks):
+        assigned = text_field(task_plan, "assigned_agent")
+        if assigned:
+            tasks_by_agent.setdefault(assigned.lower(), []).append((index, task_plan))
+        else:
+            unassigned.append((index, task_plan))
+    return tasks_by_agent, unassigned
+
+
+def llm_tool_entries(
+    tools_with_details: Sequence[Mapping[str, str]],
+) -> List[Dict[str, str]]:
+    """The workspace tools as the plan's tasks are offered them: name + description."""
+    return [
+        {
+            "name": t.get("title") or t.get("name", ""),
+            "description": t.get("description", ""),
+        }
+        for t in tools_with_details
+        if t.get("title") or t.get("name")
+    ]
+
+
+def _plan_of(task_result: Record) -> Dict[str, object]:
+    """The plan entry a saved task was generated from (empty when absent)."""
+    plan = task_result.get("_plan")
+    return plan if isinstance(plan, dict) else {}
+
+
+def dependency_updates(task_results: List[Record]) -> List[Tuple[Record, List[str]]]:
+    """Each saved task whose plan names context tasks, with those tasks' saved ids.
+
+    A context reference is a plan-task NAME and resolves to the id that name was
+    saved under; a reference to the task itself, or to a name nothing was saved
+    as, is dropped.
+    """
+    task_name_to_id: Dict[str, str] = {}
+    for t in task_results:
+        name = as_text(t.get("name"))
+        tid = as_text(t.get("id"))
+        if name and tid:
+            task_name_to_id[name] = tid
+
+    updates: List[Tuple[Record, List[str]]] = []
+    for t in task_results:
+        resolved_ids: List[str] = []
+        for ref in str_list(_plan_of(t), "context"):
+            dep_id = task_name_to_id.get(ref)
+            if dep_id and dep_id != t.get("id"):
+                resolved_ids.append(dep_id)
+        if resolved_ids:
+            updates.append((t, resolved_ids))
+    return updates
+
+
+def genie_space_suggestion(space: GenieSpace) -> Dict[str, object]:
+    """The fields of a Genie space the frontend needs to suggest it for a task."""
+    return {
+        "id": space.id,
+        "name": space.name,
+        "description": space.description or "",
     }

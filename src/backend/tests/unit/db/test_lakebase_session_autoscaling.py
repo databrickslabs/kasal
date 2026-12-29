@@ -4,6 +4,7 @@ import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from databricks.sdk.errors import NotFound
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ async def test_refresh_token_provisioned(factory):
 async def test_refresh_token_fallback_autoscaling(factory):
     """_refresh_token falls back to PostgresAPI when provisioned not found."""
     mock_w = MagicMock()
-    mock_w.database.generate_database_credential.side_effect = Exception("not found")
+    mock_w.database.generate_database_credential.side_effect = NotFound("not found")
 
     ep = MagicMock()
     ep.name = "projects/test-inst/branches/production/endpoints/ep1"
@@ -73,7 +74,7 @@ async def test_refresh_token_provisioned_non_not_found_error(factory):
 async def test_refresh_token_autoscaling_no_endpoints(factory):
     """_refresh_token raises when autoscaling has no endpoints."""
     mock_w = MagicMock()
-    mock_w.database.generate_database_credential.side_effect = Exception("not found")
+    mock_w.database.generate_database_credential.side_effect = NotFound("not found")
     mock_w.postgres.list_endpoints.return_value = []
     factory._get_workspace_client = AsyncMock(return_value=mock_w)
 
@@ -114,7 +115,7 @@ async def test_get_connection_string_fallback_autoscaling(factory):
     """get_connection_string falls back to autoscaling endpoint when provisioned not found."""
     mock_w = MagicMock()
     # Provisioned get_instance fails
-    mock_w.database.get_database_instance.side_effect = Exception("not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("not found")
 
     # Autoscaling endpoint
     ep = MagicMock()
@@ -125,7 +126,7 @@ async def test_get_connection_string_fallback_autoscaling(factory):
     mock_w.postgres.list_endpoints.return_value = [ep]
 
     # Token refresh: provisioned fails, autoscaling succeeds
-    mock_w.database.generate_database_credential.side_effect = Exception("not found")
+    mock_w.database.generate_database_credential.side_effect = NotFound("not found")
     auto_cred = MagicMock()
     auto_cred.token = "auto-token"
     mock_w.postgres.generate_database_credential.return_value = auto_cred
@@ -142,7 +143,7 @@ async def test_get_connection_string_fallback_autoscaling(factory):
 async def test_get_connection_string_no_dns_anywhere(factory):
     """get_connection_string raises when no DNS can be found."""
     mock_w = MagicMock()
-    mock_w.database.get_database_instance.side_effect = Exception("not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("not found")
     # Autoscaling endpoints with no DNS
     ep = MagicMock()
     ep.status = None
@@ -183,9 +184,9 @@ async def test_get_connection_string_instance_unavailable_everywhere(factory):
     mock_w = MagicMock()
     mock_w.config.host = "https://my-workspace.example.com"
     # Provisioned API: not found
-    mock_w.database.get_database_instance.side_effect = Exception("instance not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("instance not found")
     # Autoscaling API: project does not exist either
-    mock_w.postgres.list_endpoints.side_effect = Exception(
+    mock_w.postgres.list_endpoints.side_effect = NotFound(
         "Project with name 'projects/test-inst' not found"
     )
     factory._get_workspace_client = AsyncMock(return_value=mock_w)
@@ -215,7 +216,7 @@ async def test_get_connection_string_autoscaling_non_not_found_propagates(factor
     from src.core.exceptions import LakebaseInstanceUnavailableError
 
     mock_w = MagicMock()
-    mock_w.database.get_database_instance.side_effect = Exception("not found")
+    mock_w.database.get_database_instance.side_effect = NotFound("not found")
     mock_w.postgres.list_endpoints.side_effect = RuntimeError("permission denied")
     factory._get_workspace_client = AsyncMock(return_value=mock_w)
 
@@ -233,8 +234,8 @@ async def test_refresh_token_instance_unavailable_everywhere(factory):
 
     mock_w = MagicMock()
     mock_w.config.host = "https://my-workspace.example.com"
-    mock_w.database.generate_database_credential.side_effect = Exception("not found")
-    mock_w.postgres.list_endpoints.side_effect = Exception(
+    mock_w.database.generate_database_credential.side_effect = NotFound("not found")
+    mock_w.postgres.list_endpoints.side_effect = NotFound(
         "Project with name 'projects/test-inst' not found"
     )
     factory._get_workspace_client = AsyncMock(return_value=mock_w)

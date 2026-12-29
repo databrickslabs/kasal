@@ -3,7 +3,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from databricks.sdk.errors import NotFound
+from databricks.sdk.errors import DatabricksError, NotFound
 
 from .instance_support import make_service
 
@@ -32,6 +32,7 @@ class TestListInstancesExtended:
                 ],
                 "next_page_token": None,
             },
+            {"endpoints": []},  # the page's endpoint lookup finds no host
         ]
         svc.connection_service.get_workspace_client = AsyncMock(return_value=mock_w)
         with patch("src.services.databricks.lakebase.service.LAKEBASE_AVAILABLE", True):
@@ -94,7 +95,7 @@ class TestListInstancesExtended:
         mock_w.config.workspace_id = None
         mock_w.api_client.do.side_effect = [
             {"database_instances": []},
-            Exception("projects API down"),
+            DatabricksError("projects API down"),
         ]
         svc.connection_service.get_workspace_client = AsyncMock(return_value=mock_w)
         with patch("src.services.databricks.lakebase.service.LAKEBASE_AVAILABLE", True):

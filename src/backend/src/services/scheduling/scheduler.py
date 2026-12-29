@@ -23,12 +23,11 @@ from src.schemas.schedule import (
     ScheduleCreateFromExecution,
     ScheduleListResponse,
     ScheduleResponse,
-    ScheduleUpdate,
-    ToggleResponse,
 )
 from src.services.execution.kasal_service import JobStatus, KasalExecutionService
 from src.services.execution.service import ExecutionService
 from src.services.execution.stored_inputs import mask_run_inputs
+from src.services.scheduling.crud import SchedulerCrudMixin
 from src.services.scheduling.jobs import SchedulerJobsMixin, first_agent_llm
 from src.services.scheduling.retire import retire_schedule
 from src.services.scheduling.saved_targets import (
@@ -49,7 +48,7 @@ logger_manager = LoggerManager.get_instance()
 DB_PATH = str(settings.DATABASE_URI).replace("sqlite:///", "")
 
 
-class SchedulerService(SchedulerJobsMixin):
+class SchedulerService(SchedulerCrudMixin, SchedulerJobsMixin):
     """
     Service for scheduler operations.
     Acts as an intermediary between the API router and the repository.
@@ -245,243 +244,6 @@ class SchedulerService(SchedulerJobsMixin):
             ],
             count=len(schedules),
         )
-
-    async def get_schedule_by_id_with_group_check(
-        self, schedule_id: int, group_context: Optional[GroupContext] = None
-    ) -> ScheduleResponse:
-        """
-        Get a schedule by ID with group isolation.
-
-        Args:
-            schedule_id: ID of the schedule to retrieve
-            group_context: Group context for isolation
-
-        Returns:
-            ScheduleResponse if schedule found and belongs to group
-
-        Raises:
-            HTTPException: If schedule not found or doesn't belong to group
-        """
-        schedule = await self.repository.find_by_id(schedule_id)
-        if not schedule:
-            raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-        # Check group access
-        if group_context and group_context.primary_group_id:
-            if schedule.group_id != group_context.primary_group_id:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-        return ScheduleResponse.model_validate(schedule)
-
-    async def update_schedule(
-        self, schedule_id: int, schedule_data: ScheduleUpdate
-    ) -> ScheduleResponse:
-        """
-        Update a schedule.
-
-        Args:
-            schedule_id: ID of the schedule to update
-            schedule_data: New schedule data
-
-        Returns:
-            ScheduleResponse of updated schedule
-
-        Raises:
-            HTTPException: If schedule not found or update fails
-        """
-        try:
-            # Only the fields the caller sent: an omitted timezone or flow_id
-            # keeps its stored value instead of being reset to the default.
-            schedule = await self.repository.update(
-                schedule_id, schedule_data.model_dump(exclude_unset=True)
-            )
-            if not schedule:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            return ScheduleResponse.model_validate(schedule)
-        except KasalError:
-            raise
-        except ValueError as e:
-            logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
-        except Exception as e:
-            logger.error(f"Failed to update schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to update schedule: {str(e)}") from e
-
-    async def update_schedule_with_group_check(
-        self,
-        schedule_id: int,
-        schedule_data: ScheduleUpdate,
-        group_context: Optional[GroupContext] = None,
-    ) -> ScheduleResponse:
-        """
-        Update a schedule with group isolation.
-
-        Args:
-            schedule_id: ID of the schedule to update
-            schedule_data: New schedule data
-            group_context: Group context for isolation
-
-        Returns:
-            ScheduleResponse of updated schedule
-
-        Raises:
-            HTTPException: If schedule not found, doesn't belong to group, or update fails
-        """
-        try:
-            # First check if schedule exists and belongs to group
-            schedule = await self.repository.find_by_id(schedule_id)
-            if not schedule:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            # Check group access
-            if group_context and group_context.primary_group_id:
-                if schedule.group_id != group_context.primary_group_id:
-                    raise NotFoundError(
-                        detail=f"Schedule with ID {schedule_id} not found"
-                    )
-
-            # Only the fields the caller sent (see update_schedule).
-            schedule = await self.repository.update(
-                schedule_id, schedule_data.model_dump(exclude_unset=True)
-            )
-            return ScheduleResponse.model_validate(schedule)
-        except KasalError:
-            raise
-        except ValueError as e:
-            logger.error(f"Invalid cron expression: {str(e)}")
-            raise BadRequestError(detail=f"Invalid cron expression: {str(e)}") from e
-        except Exception as e:
-            logger.error(f"Failed to update schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to update schedule: {str(e)}") from e
-
-    async def delete_schedule(self, schedule_id: int) -> Dict[str, str]:
-        """
-        Delete a schedule.
-
-        Args:
-            schedule_id: ID of the schedule to delete
-
-        Returns:
-            Success message
-
-        Raises:
-            HTTPException: If schedule not found or deletion fails
-        """
-        try:
-            # Delete schedule
-            deleted = await self.repository.delete(schedule_id)
-            if not deleted:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            return {"message": "Schedule deleted successfully"}
-        except KasalError:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to delete schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to delete schedule: {str(e)}") from e
-
-    async def delete_schedule_with_group_check(
-        self, schedule_id: int, group_context: Optional[GroupContext] = None
-    ) -> Dict[str, str]:
-        """
-        Delete a schedule with group isolation.
-
-        Args:
-            schedule_id: ID of the schedule to delete
-            group_context: Group context for isolation
-
-        Returns:
-            Success message
-
-        Raises:
-            HTTPException: If schedule not found, doesn't belong to group, or deletion fails
-        """
-        try:
-            # First check if schedule exists and belongs to group
-            schedule = await self.repository.find_by_id(schedule_id)
-            if not schedule:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            # Check group access
-            if group_context and group_context.primary_group_id:
-                if schedule.group_id != group_context.primary_group_id:
-                    raise NotFoundError(
-                        detail=f"Schedule with ID {schedule_id} not found"
-                    )
-
-            # Delete schedule
-            await self.repository.delete(schedule_id)
-            return {"message": "Schedule deleted successfully"}
-        except KasalError:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to delete schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to delete schedule: {str(e)}") from e
-
-    async def toggle_schedule(self, schedule_id: int) -> ToggleResponse:
-        """
-        Toggle a schedule's active state.
-
-        Args:
-            schedule_id: ID of the schedule to toggle
-
-        Returns:
-            ToggleResponse of updated schedule
-
-        Raises:
-            HTTPException: If schedule not found or toggle fails
-        """
-        try:
-            # Toggle schedule
-            schedule = await self.repository.toggle_active(schedule_id)
-            if not schedule:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            return ToggleResponse.model_validate(schedule)
-        except KasalError:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to toggle schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}") from e
-
-    async def toggle_schedule_with_group_check(
-        self, schedule_id: int, group_context: Optional[GroupContext] = None
-    ) -> ToggleResponse:
-        """
-        Toggle a schedule's active state with group isolation.
-
-        Args:
-            schedule_id: ID of the schedule to toggle
-            group_context: Group context for isolation
-
-        Returns:
-            ToggleResponse of updated schedule
-
-        Raises:
-            HTTPException: If schedule not found, doesn't belong to group, or toggle fails
-        """
-        try:
-            # First check if schedule exists and belongs to group
-            schedule = await self.repository.find_by_id(schedule_id)
-            if not schedule:
-                raise NotFoundError(detail=f"Schedule with ID {schedule_id} not found")
-
-            # Check group access
-            if group_context and group_context.primary_group_id:
-                if schedule.group_id != group_context.primary_group_id:
-                    raise NotFoundError(
-                        detail=f"Schedule with ID {schedule_id} not found"
-                    )
-
-            # Toggle schedule
-            schedule = await self.repository.toggle_active(schedule_id)
-            return ToggleResponse.model_validate(schedule)
-        except KasalError:
-            raise
-        except Exception as e:
-            logger.error(f"Failed to toggle schedule: {str(e)}")
-            raise KasalError(detail=f"Failed to toggle schedule: {str(e)}") from e
 
     async def run_schedule_job(
         self, schedule_id: int, config: CrewConfig, execution_time: datetime

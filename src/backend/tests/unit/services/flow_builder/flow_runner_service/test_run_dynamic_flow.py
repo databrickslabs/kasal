@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.services.flow_builder.flow_runner_service import FlowRunnerService
@@ -114,8 +115,13 @@ class TestRunDynamicFlow:
                         assert "Kickoff failed" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_run_dynamic_flow_with_flow_uuid(self, mock_session):
-        """Test dynamic flow execution returns flow_uuid for checkpointing."""
+    @pytest.mark.parametrize(
+        "save_error",
+        [None, OperationalError("UPDATE executionhistory", {}, Exception("locked"))],
+        ids=["checkpoint-saved", "checkpoint-save-fails"],
+    )
+    async def test_run_dynamic_flow_with_flow_uuid(self, mock_session, save_error):
+        """A completed run records its checkpoint, and a failed save does not fail it."""
         with patch(
             "src.services.flow_builder.flow_runner_service._smart_db_session"
         ) as mock_factory:
@@ -148,8 +154,12 @@ class TestRunDynamicFlow:
                     with (
                         patch("src.services.settings.api_keys.ApiKeysService"),
                         patch("os.makedirs"),
-                        patch("src.services.execution.history.ExecutionHistoryService"),
+                        patch(
+                            "src.services.execution.history.ExecutionHistoryService"
+                        ) as mock_history,
                     ):
+                        save = AsyncMock(side_effect=save_error)
+                        mock_history.return_value.set_checkpoint_active = save
                         service = FlowRunnerService(mock_session)
 
                         config = {
@@ -162,6 +172,11 @@ class TestRunDynamicFlow:
 
                         assert result["success"] is True
                         assert result.get("flow_uuid") == "flow-uuid-123"
+                        save.assert_awaited_once_with(
+                            execution_id=1,
+                            flow_uuid="flow-uuid-123",
+                            checkpoint_method="flow_complete",
+                        )
 
 
 class TestRunFlowExecution:
@@ -213,7 +228,12 @@ class TestRunFlowExecution:
                     with (
                         patch("src.services.settings.api_keys.ApiKeysService"),
                         patch("os.makedirs"),
+                        patch(
+                            "src.services.execution.history.ExecutionHistoryService"
+                        ) as mock_history,
                     ):
+                        save = AsyncMock()
+                        mock_history.return_value.set_checkpoint_active = save
                         service = FlowRunnerService(mock_session)
 
                         config = {
@@ -227,6 +247,7 @@ class TestRunFlowExecution:
 
                         assert result["success"] is True
                         assert result["flow_uuid"] == "uuid-123"
+                        save.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_run_flow_execution_invalid_uuid(self, mock_session):

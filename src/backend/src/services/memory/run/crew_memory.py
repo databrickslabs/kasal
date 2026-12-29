@@ -7,14 +7,15 @@ One service, used by all three execution paths, in this order:
 2. ``generate_crew_id`` / ``setup_storage_directory`` — the deterministic crew
    id (agents, tasks, model, group — never the run name) and the per-teamspace
    store directory.
-3. ``create_unified_storage`` — a ``StorageBackend`` from the configuration:
-   Lakebase, or ``None`` for the local SQLite default, which
+3. ``create_unified_storage`` — a ``StorageBackend`` from the configuration
+   and the run's read scope (``unified_storage``): Lakebase, or ``None`` for
+   the local SQLite default, which
    ``_create_local_storage`` then builds with the resolved embedder and the
    Memory Tuning scoring weights.
 4. ``resolve_memory_llm_override`` — the memory LLM the panel chose, fully
    configured, or ``None`` to use the crew's own model.
 5. ``configure_crew_memory_components`` — builds the ``Memory`` from
-   ``_build_memory_kwargs`` (root scope, embedder, LLM, every engine-side
+   ``_build_memory_kwargs`` (``memory_kwargs``: root scope, embedder, LLM, every engine-side
    tuning knob, the recall floor chosen for the embedder in use) and attaches
    it to every agent.
 6. ``attach_memory_trace_context`` / ``attach_tools_trace_context`` — trace
@@ -31,24 +32,11 @@ from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
 from src.core.logger import LoggerManager
 from src.schemas.memory_backend import MemoryBackendConfig, MemoryBackendType
 from src.services.memory.run.crew_identity import crew_id_for
-from src.services.memory.storage.factory import MemoryBackendFactory
+from src.services.memory.run.memory_kwargs import build_memory_kwargs
+from src.services.memory.run.unified_storage import build_unified_storage
 from src.utils.memory_paths import local_memory_store_dir
 
 logger = LoggerManager.get_instance().crew
-
-
-def _embedder_provider(custom_embedder: Any, embedder_config: Any) -> Optional[str]:
-    """Which embedding provider a run resolved — the key the recall floor is chosen by.
-
-    A resolved custom embedder (a callable / ``embed_documents`` object) is the
-    Databricks one; otherwise the crew's provider-dict embedder names itself.
-    """
-    if callable(custom_embedder) or hasattr(custom_embedder, "embed_documents"):
-        return "databricks"
-    if isinstance(embedder_config, dict):
-        provider = embedder_config.get("provider")
-        return str(provider) if provider else None
-    return None
 
 
 class CrewMemoryService:
@@ -228,91 +216,15 @@ class CrewMemoryService:
         return str(local_memory_store_dir(group_id))
 
     async def create_unified_storage(
-        self, memory_backend_config: Dict[str, Any], crew_id: str, embedder: Any
+        self, memory_backend_config: Dict[str, Any], crew_id: str, embedder: object
     ) -> Optional[Any]:
-        """Build the unified ``StorageBackend`` for this crew.
+        """Build the unified ``StorageBackend`` for this crew (see ``unified_storage``).
 
-        Args:
-            memory_backend_config: Memory backend configuration (dict from DB).
-            crew_id: Deterministic crew identifier (already group-scoped).
-            embedder: Embedder callable or provider config dict.
-
-        Returns:
-            A ``StorageBackend`` instance, or ``None`` when the DEFAULT
-            configuration applies — the caller then builds the local SQLite
-            store (see ``_build_local_storage``).
+        Returns ``None`` when the DEFAULT configuration applies — the caller
+        then builds the local SQLite store.
         """
-        if "databricks_config" in memory_backend_config and isinstance(
-            memory_backend_config["databricks_config"], dict
-        ):
-            from src.schemas.memory_backend import DatabricksMemoryConfig
-
-            memory_backend_config["databricks_config"] = DatabricksMemoryConfig(
-                **memory_backend_config["databricks_config"]
-            )
-
-        if "lakebase_config" in memory_backend_config and isinstance(
-            memory_backend_config["lakebase_config"], dict
-        ):
-            from src.schemas.memory_backend import LakebaseMemoryConfig
-
-            memory_backend_config["lakebase_config"] = LakebaseMemoryConfig(
-                **memory_backend_config["lakebase_config"]
-            )
-
-        memory_config = MemoryBackendConfig(**memory_backend_config)
-
-        logger.info(
-            "Creating unified memory storage for crew %s (backend=%s)",
-            crew_id,
-            memory_config.backend_type,
-        )
-
-        job_id = self.config.get("execution_id") or self.config.get("job_id")
-        if job_id:
-            logger.info(
-                "Using job_id=%s as session_id for short-term-scoped queries",
-                job_id,
-            )
-
-        group_id = self.config.get("group_id") or ""
-        if not group_id and crew_id and "_crew_" in crew_id:
-            group_id = crew_id.split("_crew_")[0]
-
-        # READ scope, driven by the chat "Workspace memory" switch:
-        #
-        #   ON  (the default, and what every non-chat execution gets)
-        #       → filter on group_id. Recall spans the workspace.
-        #   OFF → filter on group_id + session_id. Recall is confined to the
-        #       current conversation.
-        #
-        # This used to be hardcoded to workspace-wide, so the switch changed the
-        # log line and nothing else. crew_id is NEVER a read-scoping key either
-        # way — it is a hash of crew STRUCTURE that changes with every chat
-        # prompt, so scoping reads by it walls each run off from its own history.
-        workspace_scope = self.config.get("memory_workspace_scope")
-        workspace_wide = True if workspace_scope is None else bool(workspace_scope)
-        # The chat session id is the session partition key, because it is stable
-        # across the turns of one conversation; job_id (per run) is the fallback
-        # for non-chat executions, which run workspace-wide anyway.
-        session_scope_id = self.config.get("session_id")
-        logger.info(
-            "Memory read scope: %s (group=%s, session=%s, crew_id=%s)",
-            "workspace" if workspace_wide else "session",
-            group_id,
-            session_scope_id or job_id,
-            crew_id,
-        )
-
-        return await MemoryBackendFactory.create_unified_storage(
-            config=memory_config,
-            crew_id=crew_id,
-            group_id=group_id,
-            embedder=embedder,
-            user_token=self.user_token,
-            job_id=job_id,
-            workspace_wide=workspace_wide,
-            session_scope_id=session_scope_id,
+        return await build_unified_storage(
+            self.config, self.user_token, memory_backend_config, crew_id, embedder
         )
 
     async def create_memory_backends(
@@ -523,112 +435,19 @@ class CrewMemoryService:
     def _build_memory_kwargs(
         self,
         crew_kwargs: Dict[str, Any],
-        custom_embedder: Any,
+        custom_embedder: object,
         crew_id: str,
         memory_config: MemoryBackendConfig,
-        memory_llm_override: Optional[Any] = None,
-    ) -> Dict[str, Any]:
-        """Assemble keyword arguments for the unified ``Memory`` class.
-
-        Sources the embedder, LLM (to avoid OpenAI fallback), and
-        scoring weights from ``memory_config.custom_config`` when present.
-        """
-        kwargs: Dict[str, Any] = {}
-
-        embedder = custom_embedder or crew_kwargs.get("embedder")
-        if embedder is not None:
-            kwargs["embedder"] = embedder
-
-        # Root scope is ALWAYS the tenant boundary (/<group>) — semantic recall
-        # spans the whole workspace. Per-session conversational recall is owned by
-        # the chat-history preamble, NOT by narrowing memory to a session, so
-        # session_id is intentionally not part of the scope. crew_id is never part
-        # of the scope either (it changes per prompt and would wall each run off).
-        group_id = self.config.get("group_id") or "default"
-        kwargs["root_scope"] = f"/{group_id}"
-        from src.services.decisions.memory import MemoryDecisions
-
-        kwargs["decision_policy"] = MemoryDecisions(group_id)
-
-        tuning = getattr(memory_config, "cognitive_config", None)
-        tuning_dict = (
-            tuning.model_dump(exclude_none=True)
-            if tuning is not None and hasattr(tuning, "model_dump")
-            else (tuning or {})
+        memory_llm_override: Optional[object] = None,
+    ) -> Dict[str, object]:
+        """Keyword arguments for the unified ``Memory`` (see ``memory_kwargs``)."""
+        return build_memory_kwargs(
+            self.config.get("group_id") or "default",
+            crew_kwargs,
+            custom_embedder,
+            memory_config,
+            memory_llm_override,
         )
-
-        # ``memory_llm_model`` is a bare model key, NOT a Memory ctor param. Drop
-        # it from the tuning kwargs and never pass it to Memory as a string:
-        # CrewAI would build an unconfigured ``LLM(model=<name>)`` with no provider
-        # prefix or credentials, which litellm routes to OpenAI (401 on the
-        # placeholder key). Use the pre-resolved, fully-configured instance from
-        # ``resolve_memory_llm_override``; otherwise fall back to the crew's LLM.
-        tuning_dict.pop("memory_llm_model", None)
-        if memory_llm_override is not None:
-            kwargs["llm"] = memory_llm_override
-        else:
-            memory_llm = self._resolve_memory_llm(crew_kwargs)
-            if memory_llm is not None:
-                kwargs["llm"] = memory_llm
-
-        # Only fields ``Memory`` declares. The scoring weights, half-life and
-        # relevance threshold belong to the STORAGE backend and reach it via
-        # MemoryBackendFactory._scoring_kwargs — handing them to Memory would
-        # be a silent drop (pydantic ignores unknown kwargs), which is exactly
-        # what these knobs used to suffer.
-        for key in (
-            "consolidation_threshold",
-            "consolidation_limit",
-            "default_importance",
-            "confidence_threshold_high",
-            "confidence_threshold_low",
-            "complex_query_threshold",
-            "exploration_budget",
-            "query_analysis_threshold",
-            "recall_max_drop",
-            "write_screening",
-            "forgetting_enabled",
-            "superseded_retention_days",
-            "episodic_ttl_days",
-            "importance_floor",
-            "supersession_enabled",
-            "llm_consolidation_enabled",
-        ):
-            if key in tuning_dict and tuning_dict[key] is not None:
-                kwargs[key] = tuning_dict[key]
-
-        # Recall floor. The teamspace's explicit value wins; otherwise the
-        # default for the embedder this run actually resolved — Ollama's
-        # nomic-embed-text compresses the cosine scale, so the Databricks-
-        # calibrated 0.75 rejected a run's own previous output (measured 0.68).
-        # Decided HERE, where the embedder is known, so chat, agent builder and
-        # flow builder — on either harness — apply the same floor.
-        from src.services.memory.engine.memory import default_recall_min_score
-
-        floor = tuning_dict.get("recall_min_score")
-        if floor is None:
-            floor = default_recall_min_score(
-                _embedder_provider(custom_embedder, crew_kwargs.get("embedder"))
-            )
-        kwargs["recall_min_score"] = float(floor)
-        return kwargs
-
-    def _resolve_memory_llm(self, crew_kwargs: Dict[str, Any]) -> Optional[Any]:
-        """Pick an LLM for memory analysis so we don't implicitly need OpenAI.
-
-        Preference order: explicit crew ``manager_llm`` > first agent's ``llm``
-        > ``None``. The async resolver normally supplies the configured model;
-        this is the fallback when that resolution fails.
-        """
-        manager = crew_kwargs.get("manager_llm")
-        if manager is not None:
-            return manager
-        agents = crew_kwargs.get("agents") or []
-        for agent in agents:
-            llm = getattr(agent, "llm", None)
-            if llm is not None:
-                return llm
-        return None
 
     async def resolve_memory_llm_override(
         self, memory_config: "MemoryBackendConfig"

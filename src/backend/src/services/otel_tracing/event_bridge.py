@@ -48,7 +48,25 @@ from src.services.otel_tracing.event_fields import (
     _get_tool_name,
     _safe_str,
 )
-from src.services.otel_tracing.event_subscriptions import _EVENT_CLASSES
+from src.services.otel_tracing.event_subscriptions import (
+    _EVENT_CLASSES,
+)
+from src.services.otel_tracing.event_subscriptions import (
+    _EVENT_SPAN_MAP as _EVENT_SPAN_MAP,
+)
+from src.services.otel_tracing.event_subscriptions import (
+    _MEMORY_WRAPPER_TOOLS as _MEMORY_WRAPPER_TOOLS,
+)
+from src.services.otel_tracing.event_subscriptions import (
+    _MLFLOW_TOOL_END_SPANS,
+    _MLFLOW_TOOL_START_SPANS,
+)
+from src.services.otel_tracing.event_subscriptions import _PLAN_TOOL as _PLAN_TOOL
+from src.services.otel_tracing.event_subscriptions import (
+    _RUN_LEVEL_EVENTS,
+    _SELECTED_RECALL_SPAN,
+)
+from src.services.otel_tracing.event_subscriptions import _SKIP_EVENTS as _SKIP_EVENTS
 from src.services.otel_tracing.span_attributes import (
     set_agent_identity,
     set_agent_run_attributes,
@@ -60,9 +78,11 @@ from src.services.otel_tracing.span_attributes import (
     set_hitl_attributes,
     set_identity_attributes,
     set_llm_call_attributes,
+    set_memory_metadata,
     set_memory_query_attributes,
     set_memory_timing_attributes,
     set_outcome_attributes,
+    set_plan_attributes,
     set_reasoning_and_guardrail_attributes,
     set_recall_record_attributes,
     set_surface_attributes,
@@ -77,248 +97,6 @@ logger = logging.getLogger(__name__)
 # KasalEventBridge._event_span_ctx). Generous enough that a parent is still
 # resolvable long after it opened, small enough to bound memory on a long run.
 _MAX_TRACKED_SPAN_CTX = 4096
-
-# RUN-level lifecycle events: they describe the run/crew as a whole, never a
-# single agent or task. They must carry NO agent/task attribution.
-#
-# The bridge publishes agent/task provenance into the engine's ambient event
-# context (so background memory saves get attributed), and the bus stamps that
-# context onto every later event — including these. That made
-# ``crew_completed`` arrive carrying the last agent's role and task_id, so the
-# DB exporter recorded event_source=<agent role> and the timeline rendered
-# "Crew Completed" as a row INSIDE that agent's task instead of as the crew's
-# own boundary. Clearing the inherited values keeps these events run-level.
-_RUN_LEVEL_EVENTS = frozenset(
-    {"crew_started", "crew_completed", "flow_started", "flow_completed"}
-)
-
-
-# Event type -> (span_name, event_type_string)
-# span_name maps to SPAN_NAME_MAP in db_exporter.py
-#: The span for what recall SELECTED (see _EVENT_SPAN_MAP's query_completed).
-_SELECTED_RECALL_SPAN = ("kasal.memory.recall_selected", "memory_retrieval")
-
-_EVENT_SPAN_MAP = {
-    "DecisionEvaluatedEvent": ("kasal.decision.evaluate", "decision_evaluated"),
-    # Crew lifecycle
-    "CrewKickoffStartedEvent": ("kasal.crew.kickoff", "crew_started"),
-    "CrewKickoffCompletedEvent": ("kasal.crew.complete", "crew_completed"),
-    # A crew restored from a checkpoint rather than executed. Its own
-    # event_type so the timeline can show it as restored instead of passing it
-    # off as a run that happened.
-    # A flow's state being WRITTEN. The restore side was already on the trace;
-    # without this the write it depends on was invisible.
-    "FlowCheckpointSavedEvent": (
-        "kasal.flow.checkpoint_saved",
-        "flow_checkpoint_saved",
-    ),
-    # The agent's INNER plan for the task it is executing — how this task gets
-    # done, as opposed to the task graph, which is fixed before the run. On the
-    # trace so progress is legible while a long task is still running.
-    "PlanUpdatedEvent": ("kasal.task.plan_updated", "plan_updated"),
-    # One completed UNIT written to the run's checkpoint — a task for a crew, a
-    # crew for a flow. Emitted from the shared recorder, so a crew run finally
-    # shows its checkpoint writes; previously only the flow path showed any.
-    "CheckpointUnitSavedEvent": (
-        "kasal.checkpoint.unit_saved",
-        "checkpoint_unit_saved",
-    ),
-    "CrewCheckpointRestoredEvent": (
-        "kasal.crew.checkpoint_restored",
-        "crew_checkpoint_restored",
-    ),
-    # Task lifecycle
-    "TaskStartedEvent": ("kasal.task.execute", "task_started"),
-    "TaskCompletedEvent": ("kasal.task.complete", "task_completed"),
-    # A task restored from a checkpoint rather than executed.
-    "TaskCheckpointRestoredEvent": (
-        "kasal.task.checkpoint_restored",
-        "task_checkpoint_restored",
-    ),
-    "TaskFailedEvent": ("kasal.task.fail", "task_failed"),
-    # Agent execution
-    "AgentExecutionStartedEvent": ("kasal.agent.execute", "agent_execution"),
-    "AgentExecutionCompletedEvent": ("kasal.agent.complete", "llm_response"),
-    # Tool usage
-    "ToolUsageStartedEvent": ("kasal.tool.execute", "tool_usage"),
-    "ToolUsageFinishedEvent": ("kasal.tool.complete", "tool_usage"),
-    "ToolUsageErrorEvent": ("kasal.tool.error", "tool_error"),
-    # Memory events — map to frontend-expected event_type names
-    "MemorySaveStartedEvent": ("kasal.memory.save_started", "memory_write_started"),
-    "MemorySaveCompletedEvent": ("kasal.memory.save_completed", "memory_write"),
-    "MemorySaveFailedEvent": ("kasal.memory.save_failed", "memory_write_failed"),
-    "MemoryQueryStartedEvent": (
-        "kasal.memory.query_started",
-        "memory_retrieval_started",
-    ),
-    # The search pool. A stage="selected" event of the same class — what the
-    # run's selection kept for the prompt — is routed to memory_retrieval by
-    # _register_handler; that is the row "what this run recalled" is read from.
-    "MemoryQueryCompletedEvent": ("kasal.memory.query_completed", "memory_search"),
-    "MemoryQueryFailedEvent": ("kasal.memory.query_failed", "memory_retrieval_failed"),
-    "MemoryRetrievalCompletedEvent": (
-        "kasal.memory.retrieval_completed",
-        "memory_retrieval_completed",
-    ),
-    "MemoryRetrievalFailedEvent": (
-        "kasal.memory.retrieval_failed",
-        "memory_retrieval_failed",
-    ),
-    # Knowledge events — map completed to frontend's knowledge_operation
-    "KnowledgeRetrievalStartedEvent": (
-        "kasal.knowledge.retrieval_started",
-        "knowledge_retrieval_started",
-    ),
-    "KnowledgeRetrievalCompletedEvent": (
-        "kasal.knowledge.retrieval_completed",
-        "knowledge_operation",
-    ),
-    # Reasoning events — map to frontend's agent_reasoning/agent_reasoning_error
-    "AgentReasoningStartedEvent": ("kasal.reasoning.started", "reasoning_started"),
-    "AgentReasoningCompletedEvent": ("kasal.reasoning.completed", "agent_reasoning"),
-    "AgentReasoningFailedEvent": ("kasal.reasoning.failed", "agent_reasoning_error"),
-    # Guardrail events — map completed/failed to frontend's llm_guardrail
-    "LLMGuardrailStartedEvent": ("kasal.guardrail.started", "guardrail_started"),
-    "LLMGuardrailCompletedEvent": ("kasal.guardrail.completed", "llm_guardrail"),
-    "LLMGuardrailFailedEvent": ("kasal.guardrail.failed", "llm_guardrail"),
-    # Flow events — map finished to frontend's flow_completed
-    "FlowStartedEvent": ("kasal.flow.started", "flow_started"),
-    "FlowFinishedEvent": ("kasal.flow.finished", "flow_completed"),
-    "FlowCreatedEvent": ("kasal.flow.created", "flow_created"),
-    # MCP events
-    "MCPConnectionStartedEvent": (
-        "kasal.mcp.connection_started",
-        "mcp_connection_started",
-    ),
-    "MCPConnectionCompletedEvent": (
-        "kasal.mcp.connection_completed",
-        "mcp_connection_completed",
-    ),
-    "MCPToolExecutionStartedEvent": ("kasal.mcp.tool_started", "mcp_tool_started"),
-    "MCPToolExecutionCompletedEvent": (
-        "kasal.mcp.tool_completed",
-        "mcp_tool_completed",
-    ),
-    # HITL events
-    "HumanFeedbackRequestedEvent": (
-        "kasal.hitl.feedback_requested",
-        "hitl_feedback_requested",
-    ),
-    "HumanFeedbackReceivedEvent": (
-        "kasal.hitl.feedback_received",
-        "hitl_feedback_received",
-    ),
-    # LLM call events
-    "LLMCallStartedEvent": ("kasal.llm.call_started", "llm_call"),
-    "LLMCallCompletedEvent": ("kasal.llm.call_completed", "llm_response"),
-    "LLMCallFailedEvent": ("kasal.llm.call_failed", "llm_call_failed"),
-    # Context compaction — lossy, so it must be visible: a silently amputated
-    # conversation makes an agent re-query what it already knew and loop.
-    "ContextCompactionEvent": ("kasal.llm.context_compaction", "context_compaction"),
-    # A2UI surface composition — recorded for EVERY outcome (composed, or the
-    # gate that declined), because a skipped surface is the case people ask
-    # about and it used to leave no trace at all.
-    "A2UISurfaceEvent": ("kasal.a2ui.compose", "a2ui_surface"),
-}
-
-# Events to skip. LLMStreamChunkEvent: too noisy (one per token).
-# LLMReasoningChunkEvent: same reason — it arrives per delta on the streaming
-# path. It is still SUBSCRIBED (see _EVENT_CLASSES) because the event pipe
-# forwards it to the live UI; it just gets no span of its own.
-# AgentExecutionCompletedEvent: pure duplicate — under the kasal engine it
-# fires alongside LLMCallCompletedEvent with the same answer text and no
-# usage data, and mapping both to "llm_response" rendered every response
-# twice in the trace timeline.
-_SKIP_EVENTS = {
-    "LLMStreamChunkEvent",
-    "LLMReasoningChunkEvent",
-    "AgentExecutionCompletedEvent",
-}
-
-# Tool-call span names (by _EVENT_SPAN_MAP span_name) that we ALSO mirror into
-# the active MLflow trace so tool/MCP calls show up in the UC trace
-# (kasal_otel_spans). Native mlflow.crewai.autolog captures crew/task/agent/LLM
-# spans but NOT tool calls. We bridge the generic CrewAI ToolUsage events, which
-# fire for every tool — built-in, custom, and MCP (Genie) — so coverage is
-# uniform. The MCP-specific events stay in the Kasal UI trace only (bridging
-# them too would double-count, since MCP tools also fire ToolUsage events).
-_MLFLOW_TOOL_START_SPANS = {"kasal.tool.execute"}
-_MLFLOW_TOOL_END_SPANS = {"kasal.tool.complete", "kasal.tool.error"}
-
-# Tools whose spans are redundant with the richer ``Memory*`` events emitted
-# by CrewAI's unified Memory class. We absorb them to show one span per
-# logical memory operation, not three.
-_MEMORY_WRAPPER_TOOLS = {"search_memory", "save_to_memory"}
-
-# The plan tool, absorbed for the same reason. Every write it makes emits
-# ``PlanUpdatedEvent``, which carries the plan as structured JSON plus its
-# counts — so one plan change was reaching the trace as THREE rows: the tool
-# start, the plan, and the tool finish. Both tool rows are labelled "todo" and
-# neither says anything the plan row does not (the tool's arguments ARE the
-# plan, as a Python repr; its return value is an acknowledgement string).
-#
-# Absorbed for ``tool_usage`` only. A FAILING todo call still gets its
-# ``tool_error`` row, because that is the one case ``PlanUpdatedEvent`` never
-# fires for — absorbing it would make the failure invisible.
-_PLAN_TOOL = "todo"
-
-
-def _set_plan_attributes(span: Span, event: object) -> None:
-    """The agent's plan for this task, on ``plan_updated`` spans.
-
-    Written explicitly because ``_set_extra_attributes`` carries a FIXED set of
-    fields rather than copying the event: without this the plan_updated span
-    reached the trace with only the generic agent/task identity and none of the
-    plan, which reads to a user as "the plan feature does nothing".
-    """
-    if getattr(event, "type", None) != "plan_updated":
-        return
-    span.set_attribute(
-        "kasal.extra.plan_rendered",
-        _safe_str(getattr(event, "rendered", ""), 4000),
-    )
-    for field in (
-        "total",
-        "pending",
-        "in_progress",
-        "completed",
-        "cancelled",
-    ):
-        span.set_attribute(
-            f"kasal.extra.plan_{field}", int(getattr(event, field, 0) or 0)
-        )
-    try:
-        import json as _json
-
-        span.set_attribute(
-            "kasal.extra.plan_items",
-            _safe_str(_json.dumps(getattr(event, "items", []) or []), 8000),
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("Could not record plan items on span: %s", exc)
-
-
-def _set_memory_metadata(span: Span, event: object) -> None:
-    """The metadata a memory save carries (crew / task / scope).
-
-    CrewAI 1.14+ unified Memory emits ``MemorySaveCompletedEvent`` with
-    ``value="N memories saved"`` and a ``metadata`` dict carrying crew / task /
-    scope info. Surface the metadata so the trace isn't just a count.
-    """
-    metadata = getattr(event, "metadata", None)
-    if isinstance(metadata, dict) and metadata:
-        try:
-            import json as _json
-
-            span.set_attribute(
-                "kasal.extra.memory_metadata",
-                _safe_str(_json.dumps(metadata, default=str), 2000),
-            )
-        except Exception:
-            span.set_attribute(
-                "kasal.extra.memory_metadata",
-                _safe_str(str(metadata), 2000),
-            )
 
 
 class OTelEventBridge:
@@ -932,7 +710,7 @@ class OTelEventBridge:
         # what the timeline and MLflow read off a crew boundary.
         if not skip_attribution:
             set_task_identity(span, event)
-            _set_plan_attributes(span, event)
+            set_plan_attributes(span, event)
             set_agent_identity(span, event)
 
         # The groups below write in a fixed order: a later group may set the
@@ -942,7 +720,7 @@ class OTelEventBridge:
         set_compaction_attributes(span, event)
         set_surface_attributes(span, event)
         set_recall_record_attributes(span, event)
-        _set_memory_metadata(span, event)
+        set_memory_metadata(span, event)
         set_tool_attributes(span, event)
         # Use event.crew_name if present, otherwise the crew _emit_span resolved
         # for this event from its causal parent.

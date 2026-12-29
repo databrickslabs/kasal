@@ -27,7 +27,7 @@ from src.core.llm.model_capabilities import (
 #   - Anthropic Claude: uses a thinking BUDGET, not `reasoning_effort`
 #     ("reasoning_effort: Extra inputs are not permitted"). It is handled
 #     separately and DOES work — see `_SUPPORTS_THINKING_BUDGET_RE` and
-#     `_thinking_for` in core/llm/transport/completion.py, driven by the
+#     `thinking_for` in core/llm/transport/thinking.py, driven by the
 #     `ModelConfig.extended_thinking` toggle:
 #       * Claude 4.x → `thinking: {"type": "enabled", "budget_tokens": N}` in
 #         extra_body, subject to `max_tokens > budget_tokens`. Returns REAL

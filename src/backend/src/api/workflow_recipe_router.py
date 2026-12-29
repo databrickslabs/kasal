@@ -25,6 +25,7 @@ from src.schemas.workflow_recipe import (
     RecipeSummary,
 )
 from src.services.recipes.recipes import WorkflowRecipeService
+from src.services.recipes.trials import EffectivenessReport
 from src.utils.permissions import check_role_in_context
 from src.utils.user_context import GroupContext
 
@@ -194,7 +195,7 @@ async def recipe_effectiveness(
     service: WorkflowRecipeServiceDep,
     group_context: GroupContextDep,
     days: int = Query(30, ge=1, le=365, description="Window to report over"),
-) -> Dict[str, Any]:
+) -> EffectivenessReport:
     """Whether reusing recipes measurably improves the crews this workspace gets.
 
     Reports three populations: generations that got exemplars, generations that

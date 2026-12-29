@@ -170,7 +170,7 @@ class TestValidateDatabricksAuth:
         with patch(
             "src.utils.databricks_auth.get_auth_context",
             new_callable=AsyncMock,
-            side_effect=Exception("no auth"),
+            return_value=None,  # its contract: no credential is None, never a raise
         ):
             mock_sess_ctx = MagicMock()
             mock_sess = AsyncMock()

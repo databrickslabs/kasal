@@ -11,7 +11,7 @@ from src.core.cache import intent_cache
 from src.core.events.bus import current_event_context, event_bus
 from src.core.events.types import LLMCallCompletedEvent, LLMCallStartedEvent
 from src.schemas.dispatcher import DispatcherRequest
-from src.services.chat import dispatcher
+from src.services.chat import dispatcher, intent_model_calls
 from src.services.chat.intent_dispatch import detect_request_intent
 from src.services.otel_tracing import generation_scope
 
@@ -51,7 +51,7 @@ async def test_request_model_policy_preserves_surface_flags(options, expected):
 async def test_builder_classification_trace_uses_selected_model_then_fallback(
     monkeypatch, fail_selected
 ):
-    monkeypatch.setattr(dispatcher, "_HAS_MLFLOW", False)
+    monkeypatch.setattr(intent_model_calls, "_HAS_MLFLOW", False)
     monkeypatch.setattr(dispatcher, "DISPATCHER_FALLBACK_MODELS", ["fallback"])
     monkeypatch.setattr(dispatcher.DispatcherService, "_intent_failures", {})
     monkeypatch.setattr(dispatcher.DispatcherService, "_concurrency_semaphore", None)

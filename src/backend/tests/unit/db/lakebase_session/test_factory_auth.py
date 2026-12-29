@@ -160,7 +160,7 @@ class TestGetWorkspaceClient:
         with (
             patch.dict(os.environ, env, clear=False),
             patch(
-                "src.db.lakebase_session.WorkspaceClient", return_value=mock_ws
+                "src.db.lakebase_credentials.WorkspaceClient", return_value=mock_ws
             ) as mock_cls,
         ):
             result = await factory._get_workspace_client()
@@ -181,7 +181,7 @@ class TestGetWorkspaceClient:
         search creates its Lakebase client. With the env STRIPPED, the cached
         SPN creds (captured on a prior present read) must still drive the SPN
         path — not fall through to the failing PAT branch."""
-        import src.db.lakebase_session as _mod
+        import src.db.lakebase_credentials as _creds
         from src.db.lakebase_session import LakebaseSessionFactory
 
         # 1) A prior call with creds present populates the cache.
@@ -191,8 +191,8 @@ class TestGetWorkspaceClient:
             "DATABRICKS_HOST": "https://ws.example.com",
         }
         with patch.dict(os.environ, present, clear=False):
-            _mod._resolve_spn_creds()
-        assert _mod._SPN_CREDS_CACHE.get("client_id") == "cid"
+            _creds.resolve_spn_creds()
+        assert _creds._SPN_CREDS_CACHE.get("client_id") == "cid"
 
         # 2) Now the env is stripped (concurrent _clean_environment window).
         for v in (
@@ -205,7 +205,7 @@ class TestGetWorkspaceClient:
         factory = LakebaseSessionFactory("test-instance")
         mock_ws = MagicMock()
         with patch(
-            "src.db.lakebase_session.WorkspaceClient", return_value=mock_ws
+            "src.db.lakebase_credentials.WorkspaceClient", return_value=mock_ws
         ) as mock_cls:
             result = await factory._get_workspace_client()
 
@@ -234,7 +234,7 @@ class TestGetWorkspaceClient:
         with (
             patch.dict(os.environ, env, clear=False),
             patch(
-                "src.db.lakebase_session.WorkspaceClient", return_value=mock_ws
+                "src.db.lakebase_credentials.WorkspaceClient", return_value=mock_ws
             ) as mock_cls,
         ):
             first = await factory._get_workspace_client()
@@ -293,7 +293,7 @@ class TestWorkspaceClientAuthType:
             captured["auth_type"] = kwargs.get("auth_type")
             return MagicMock()
 
-        with patch("src.db.lakebase_session.WorkspaceClient", side_effect=fake_ws):
+        with patch("src.db.lakebase_credentials.WorkspaceClient", side_effect=fake_ws):
             await factory._get_workspace_client()
 
         # They were popped during construction

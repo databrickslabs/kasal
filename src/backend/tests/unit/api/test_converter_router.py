@@ -123,8 +123,8 @@ def mock_converter_service():
 @pytest.fixture
 def app(mock_converter_service):
     """Create a FastAPI app with mocked dependencies."""
+    from src.core.exception_handlers import kasal_error_handler
     from src.core.exceptions import KasalError
-    from src.main import kasal_error_handler
 
     app = FastAPI()
     app.include_router(router)

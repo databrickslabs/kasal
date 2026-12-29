@@ -406,7 +406,7 @@ class TestGroupContextHandling:
 
         with patch.object(executor, "_process_log_queue", new_callable=AsyncMock):
             with patch(
-                "src.services.agent_builder.process_executor.logger"
+                "src.services.agent_builder.crew_parent_run.logger"
             ) as mock_logger:
                 await executor.run_crew_isolated(
                     execution_id="test-no-context",

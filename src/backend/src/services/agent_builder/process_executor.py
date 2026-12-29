@@ -74,7 +74,7 @@ import os
 import sys
 from datetime import datetime
 from multiprocessing.process import BaseProcess
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Mapping, Optional
 
 from src.services.agent_builder.crew_child_run import (
     CrewChildRun,
@@ -83,6 +83,10 @@ from src.services.agent_builder.crew_child_run import (
     crew_output,
     prepare_and_run,
     register_databricks_context_windows,
+)
+from src.services.agent_builder.crew_parent_run import (
+    run_result,
+    stamp_run_identity,
 )
 from src.services.execution.child_run import (
     InvalidRunPayload,
@@ -403,60 +407,9 @@ class ProcessCrewExecutor:
         # - execution_logs: Captures raw subprocess logs (crew.log, stdout)
         # DO NOT mix their implementations!
 
-        # Pass group_context data to crew_config for subprocess execution
-        # SECURITY: group_id is REQUIRED for multi-tenant isolation in subprocess
-        # The authentication priority chain (OBO → SPN → PAT) is handled by databricks_auth.py
-        if group_context:
-            if isinstance(crew_config, dict):
-                # Add group_id for multi-tenant isolation (REQUIRED)
-                if (
-                    hasattr(group_context, "primary_group_id")
-                    and group_context.primary_group_id
-                ):
-                    crew_config["group_id"] = group_context.primary_group_id
-                    logger.info(
-                        f"[ProcessCrewExecutor] Added group_id to crew_config: {group_context.primary_group_id}"
-                    )
-                else:
-                    logger.error(
-                        "[ProcessCrewExecutor] SECURITY: No group_id in group_context - multi-tenant isolation may fail"
-                    )
-
-                # Add user_token for OBO authentication (optional, used by databricks_auth.py)
-                if (
-                    hasattr(group_context, "access_token")
-                    and group_context.access_token
-                ):
-                    crew_config["user_token"] = group_context.access_token
-                    logger.info(
-                        "[ProcessCrewExecutor] Added user_token to crew_config for OBO authentication"
-                    )
-                else:
-                    logger.info(
-                        "[ProcessCrewExecutor] No user_token - databricks_auth.py will use the SPN, or a PAT when no SPN is configured"
-                    )
-
-                # Add execution_id for memory session scoping
-                # This is CRITICAL for short-term memory to only return results from the current run
-                crew_config["execution_id"] = execution_id
-                logger.info(
-                    f"[ProcessCrewExecutor] Added execution_id to crew_config: {execution_id}"
-                )
-            else:
-                logger.warning(
-                    "[ProcessCrewExecutor] Cannot add user_token/group_id to crew_config - not a dict"
-                )
-        else:
-            logger.error(
-                "[ProcessCrewExecutor] SECURITY: No group_context provided - multi-tenant isolation will fail"
-            )
-
-        # Also add execution_id outside of group_context block to ensure it's always available
-        if isinstance(crew_config, dict) and "execution_id" not in crew_config:
-            crew_config["execution_id"] = execution_id
-            logger.info(
-                f"[ProcessCrewExecutor] Added execution_id to crew_config (fallback): {execution_id}"
-            )
+        # The payload carries the run's tenant, user token and execution id;
+        # group_id is REQUIRED for multi-tenant isolation in the subprocess.
+        stamp_run_identity(crew_config, group_context, execution_id)
 
         # CRITICAL: Set KASAL_EXECUTION_ID in parent BEFORE spawning
         # This ensures the child process inherits it and psutil can see it
@@ -545,56 +498,9 @@ class ProcessCrewExecutor:
             # This reads the crew.log file after execution to capture ALL logs
             await self._process_log_queue(log_queue, execution_id, group_context)
 
-            # Determine status based on process exit code
-            # Exit codes: -15 (SIGTERM), -9 (SIGKILL) = terminated/stopped; None
-            # = reaped by a stop's fallback (the handle never sees the code).
-            #            0 = normal completion, >0 = error/failure
-            if process.exitcode in [-15, -9, None]:
-                # Process was terminated (stopped by user)
-                logger.info(
-                    f"Process {process.pid} was terminated (exit code {process.exitcode})"
-                )
-                result = {
-                    "status": "STOPPED",
-                    "execution_id": execution_id,
-                    "message": "Execution was stopped by user",
-                    "exit_code": process.exitcode,
-                }
-            elif drained_result:
-                # Result was pre-drained from queue by background thread (avoids pipe deadlock)
-                result = drained_result[0]
-            elif not result_queue.empty():
-                # Fallback: result wasn't drained yet, read now
-                result = result_queue.get_nowait()
-                logger.info(
-                    f"Process {process.pid} completed with result status: {result.get('status', 'UNKNOWN')}"
-                )
-            elif process.exitcode == 0:
-                # Process completed normally but no result in queue
-                result = {
-                    "status": "COMPLETED",
-                    "execution_id": execution_id,
-                    "message": "Process completed successfully",
-                }
-            else:
-                # Process failed with error
-                logger.warning(
-                    f"Process {process.pid} exited with error code {process.exitcode}"
-                )
-                result = {
-                    "status": "FAILED",
-                    "execution_id": execution_id,
-                    "error": f"Process exited with code {process.exitcode}",
-                    "exit_code": process.exitcode,
-                }
+            result = run_result(process, drained_result, result_queue, execution_id)
 
-            # Update metrics based on result
-            if result.get("status") == "COMPLETED":
-                self._metrics["completed_executions"] += 1
-            elif result.get("status") == "STOPPED":
-                self._metrics["terminated_executions"] += 1
-            else:
-                self._metrics["failed_executions"] += 1
+            self._count_outcome(result)
 
             duration = (datetime.now() - start_time).total_seconds()
             logger.info(
@@ -651,6 +557,15 @@ class ProcessCrewExecutor:
             # reports "leaked semaphore objects to clean up at shutdown".
             self._close_queue(result_queue)
             self._close_queue(log_queue)
+
+    def _count_outcome(self, result: Mapping[str, object]) -> None:
+        """Count a finished run as completed, terminated or failed."""
+        if result.get("status") == "COMPLETED":
+            self._metrics["completed_executions"] += 1
+        elif result.get("status") == "STOPPED":
+            self._metrics["terminated_executions"] += 1
+        else:
+            self._metrics["failed_executions"] += 1
 
     @staticmethod
     def _close_queue(queue: Any) -> None:

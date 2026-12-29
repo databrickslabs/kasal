@@ -3,8 +3,9 @@ Repository for interacting with Databricks Unity Catalog Volumes using Workspace
 
 The class lives here because callers and tests import it from this path and
 patch ``get_workspace_client`` / ``get_workspace_client_with_fallback`` in this
-module. The pure pieces it delegates to -- volume paths, and turning an SDK
-error or listing entry into a result dict -- are in the ``databricks_volume``
+module. The pieces it delegates to -- volume paths, turning an SDK error or
+listing entry into a result dict, reading the bytes out of a download response,
+and the Files REST API fallback it inherits -- are in the ``databricks_volume``
 package.
 
 Every operation has the same shape: a blocking SDK call run on this
@@ -16,17 +17,17 @@ call is turned into a result for the caller.
 """
 
 import asyncio
-import contextlib
-import enum
 import io
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Dict, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 from src.core.logger import LoggerManager
+from src.repositories.databricks_volume.download_bytes import to_bytes
 from src.repositories.databricks_volume.location import VolumeLocation
+from src.repositories.databricks_volume.rest_api import FilesRestFallback
 from src.repositories.databricks_volume.sdk_results import (
     VolumeResult,
     create_volume_failure,
@@ -41,8 +42,6 @@ from src.utils.databricks_auth import (
     get_workspace_client,
     get_workspace_client_with_fallback,
 )
-from src.utils.sensitive_data_utils import mask_sensitive_headers
-from src.utils.telemetry import KasalProduct, get_user_agent_header
 
 if TYPE_CHECKING:
     from databricks.sdk import WorkspaceClient
@@ -149,7 +148,7 @@ def _download_sync(
 ) -> VolumeResult:
     try:
         resp = client.files.download(volume_path)
-        content = _to_bytes(resp)
+        content = to_bytes(resp)
     except Exception as e:
         return download_failure(e, retry_token, volume_path)
     if content is None:
@@ -201,93 +200,6 @@ def _delete_sync(
     return {"success": True, "path": volume_path}
 
 
-# --- normalising a download response to bytes ----------------------------------
-
-
-class _Skip(enum.Enum):
-    """A ``_to_bytes`` strategy's answer for "not my shape, try the next one"."""
-
-    NEXT = enum.auto()
-
-
-_BytesOutcome = Union[bytes, None, _Skip]
-
-
-def _to_bytes(obj: object) -> Optional[bytes]:
-    """The bytes behind whatever ``files.download`` returned, or None.
-
-    The SDK may hand back raw bytes, a DownloadResponse (``.contents``), a
-    file-like or streaming object, or an iterable of chunks. The first strategy
-    that recognises the shape answers, even when its answer is None.
-    """
-    if obj is None:
-        return None
-    if isinstance(obj, (bytes, bytearray)):
-        return bytes(obj)
-    for strategy in _BYTES_STRATEGIES:
-        outcome = strategy(obj)
-        if outcome is not _Skip.NEXT:
-            return outcome
-    return None
-
-
-def _from_contents(obj: object) -> _BytesOutcome:
-    """The common DownloadResponse: the payload is behind ``.contents``."""
-    if not hasattr(obj, "contents"):
-        return _Skip.NEXT
-    return _to_bytes(obj.contents)
-
-
-def _from_read(obj: object) -> _BytesOutcome:
-    """A file-like object; a read that fails leaves the next strategy to try."""
-    if hasattr(obj, "read"):
-        with contextlib.suppress(Exception):
-            return _to_bytes(obj.read())
-    return _Skip.NEXT
-
-
-def _from_iter_bytes(obj: object) -> _BytesOutcome:
-    """A streaming response."""
-    if hasattr(obj, "iter_bytes"):
-        with contextlib.suppress(Exception):
-            return b"".join(obj.iter_bytes())
-    return _Skip.NEXT
-
-
-def _chunk_bytes(chunk: object) -> Optional[bytes]:
-    if isinstance(chunk, (bytes, bytearray)):
-        return bytes(chunk)
-    if hasattr(chunk, "read"):
-        return _to_bytes(chunk) or None
-    return None
-
-
-def _from_chunks(obj: object) -> _BytesOutcome:
-    """A generic iterable of chunks; one that yields no bytes is not a match."""
-    if not isinstance(obj, Iterable):
-        return _Skip.NEXT
-    try:
-        chunks = [chunk for chunk in map(_chunk_bytes, obj) if chunk is not None]
-    except TypeError:
-        return _Skip.NEXT
-    return b"".join(chunks) if chunks else _Skip.NEXT
-
-
-def _from_data(obj: object) -> _BytesOutcome:
-    """The last resort: a ``.data`` attribute holding bytes."""
-    possible = getattr(obj, "data", None)
-    return bytes(possible) if isinstance(possible, (bytes, bytearray)) else None
-
-
-_BYTES_STRATEGIES: tuple[Callable[[object], _BytesOutcome], ...] = (
-    _from_contents,
-    _from_read,
-    _from_iter_bytes,
-    _from_chunks,
-    _from_data,
-)
-
-
 def _upload_may_proceed(volume_result: Mapping[str, object]) -> bool:
     """Whether an upload goes ahead after the volume check.
 
@@ -309,7 +221,7 @@ def _upload_may_proceed(volume_result: Mapping[str, object]) -> bool:
     return True
 
 
-class DatabricksVolumeRepository:
+class DatabricksVolumeRepository(FilesRestFallback):
     """Repository for Databricks Unity Catalog Volume operations using WorkspaceClient."""
 
     def __init__(
@@ -471,188 +383,6 @@ class DatabricksVolumeRepository:
         except Exception as e:
             logger.error(f"[VOLUME] Error creating volume: {e}")
             return {"success": False, "error": str(e)}
-
-    async def _upload_via_rest_api(
-        self, file_path: str, file_content: bytes
-    ) -> Dict[str, Any]:
-        """
-        Upload file using Databricks Files REST API directly.
-        This is a fallback for when SDK upload fails due to network zone errors in Databricks Apps.
-
-        Uses the simple PUT method to upload directly to the file path.
-
-        Args:
-            file_path: Full volume path (e.g., /Volumes/catalog/schema/volume/file.db)
-            file_content: File content as bytes
-
-        Returns:
-            Upload result dictionary
-        """
-        import aiohttp
-
-        try:
-            # Get authentication context
-            from src.utils.databricks_auth import get_auth_context
-
-            auth = await get_auth_context(user_token=None)  # Force PAT/SPN
-
-            if not auth:
-                return {
-                    "success": False,
-                    "error": "Failed to get authentication for REST API upload",
-                }
-
-            workspace_url = auth.workspace_url
-            token = auth.token
-
-            logger.info(
-                f"[REST API] Uploading file via Databricks Files API: {file_path}"
-            )
-            logger.info(
-                f"[REST API] File size: {len(file_content)} bytes, Auth method: {auth.auth_method}"
-            )
-
-            # For Unity Catalog volumes, use simple PUT to /api/2.0/fs/files{path}?overwrite=true
-            # The path should start with /Volumes/
-            # See: https://docs.databricks.com/aws/en/volumes/volume-files
-            upload_url = f"{workspace_url}/api/2.0/fs/files{file_path}?overwrite=true"
-
-            headers = {
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/octet-stream",
-                **get_user_agent_header(KasalProduct.VOLUME),
-            }
-
-            logger.info(f"[REST API] PUT {upload_url}")
-
-            async with aiohttp.ClientSession() as session:
-                async with session.put(
-                    upload_url, data=file_content, headers=headers
-                ) as response:
-                    logger.info(f"[REST API] Response status: {response.status}")
-                    logger.info(
-                        f"[REST API] Response headers: {dict(response.headers)}"
-                    )
-
-                    # 200 OK, 201 Created, 204 No Content are all success statuses
-                    if response.status not in [200, 201, 204]:
-                        error_text = await response.text()
-                        logger.error(
-                            f"[REST API] Upload failed with status {response.status}"
-                        )
-                        logger.error(f"[REST API] Error response: {error_text}")
-                        logger.error(f"[REST API] Request URL: {upload_url}")
-                        logger.error(
-                            f"[REST API] Request headers: {mask_sensitive_headers(headers)}"
-                        )
-                        return {
-                            "success": False,
-                            "error": f"REST API upload failed (status {response.status}): {error_text if error_text else 'No error message returned'}",
-                        }
-
-                    # Status 204 means success but no content in response
-                    if response.status == 204:
-                        logger.info(
-                            f"[REST API] ✓ File uploaded successfully to {file_path} (204 No Content)"
-                        )
-                    else:
-                        response_text = await response.text()
-                        logger.info(
-                            f"[REST API] ✓ File uploaded successfully to {file_path}"
-                        )
-                        logger.info(f"[REST API] Response: {response_text}")
-
-                    return {
-                        "success": True,
-                        "path": file_path,
-                        "size": len(file_content),
-                    }
-
-        except Exception as e:
-            logger.error(f"[REST API] Upload exception: {e}", exc_info=True)
-            return {"success": False, "error": f"REST API upload exception: {str(e)}"}
-
-    async def _download_via_rest_api(self, file_path: str) -> Dict[str, Any]:
-        """
-        Download file using Databricks Files REST API directly.
-        This is a fallback for when SDK download fails due to network zone errors in Databricks Apps.
-
-        Uses the simple GET method to download directly from the file path.
-
-        Args:
-            file_path: Full volume path (e.g., /Volumes/catalog/schema/volume/file.db)
-
-        Returns:
-            Download result dictionary with file content
-        """
-        import aiohttp
-
-        try:
-            # Get authentication context
-            from src.utils.databricks_auth import get_auth_context
-
-            auth = await get_auth_context(user_token=None)  # Force PAT/SPN
-
-            if not auth:
-                return {
-                    "success": False,
-                    "error": "Failed to get authentication for REST API download",
-                }
-
-            workspace_url = auth.workspace_url
-            token = auth.token
-
-            logger.info(
-                f"[REST API] Downloading file via Databricks Files API: {file_path}"
-            )
-            logger.info(f"[REST API] Auth method: {auth.auth_method}")
-
-            # For Unity Catalog volumes, use simple GET from /api/2.0/fs/files{path}
-            download_url = f"{workspace_url}/api/2.0/fs/files{file_path}"
-
-            headers = {
-                "Authorization": f"Bearer {token}",
-                **get_user_agent_header(KasalProduct.VOLUME),
-            }
-
-            logger.info(f"[REST API] GET {download_url}")
-
-            async with aiohttp.ClientSession() as session:
-                async with session.get(download_url, headers=headers) as response:
-                    if response.status != 200:
-                        error_text = await response.text()
-                        logger.error(
-                            f"[REST API] Download failed with status {response.status}: {error_text}"
-                        )
-
-                        if response.status == 404:
-                            return {
-                                "success": False,
-                                "error": f"File not found: {file_path}",
-                            }
-
-                        return {
-                            "success": False,
-                            "error": f"REST API download failed (status {response.status}): {error_text if error_text else 'No error message returned'}",
-                        }
-
-                    # Read the file content as bytes
-                    content = await response.read()
-                    logger.info(
-                        f"[REST API] ✓ File downloaded successfully from {file_path}"
-                    )
-                    logger.info(f"[REST API] Downloaded {len(content)} bytes")
-
-                    return {
-                        "success": True,
-                        "path": file_path,
-                        "content": content,
-                        "size": len(content),
-                    }
-
-        except Exception as e:
-            logger.error(f"[REST API] Download exception: {e}", exc_info=True)
-            return {"success": False, "error": f"REST API download exception: {str(e)}"}
 
     async def upload_file_to_volume(
         self,

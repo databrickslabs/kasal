@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 from src.services.tools.databricks_jobs_tool import DatabricksJobsTool
+from src.services.tools.databricks_jobs_utils.run_control import deterministic_hash
 
 from .support import JobsToolCase
 
@@ -171,15 +172,15 @@ class TestJobsToolExecutionLimits(JobsToolCase):
             "search_id": "abc",
         }  # Different order
 
-        hash1 = DatabricksJobsTool._deterministic_hash(data1)
-        hash2 = DatabricksJobsTool._deterministic_hash(data2)
+        hash1 = deterministic_hash(data1)
+        hash2 = deterministic_hash(data2)
 
         self.assertEqual(hash1, hash2)  # Should be equal despite different ordering
         self.assertEqual(len(hash1), 16)  # Hash should be 16 characters
 
         # Different data should produce different hash
         data3 = {"search_id": "xyz", "params": {"query": "test", "city": "zurich"}}
-        hash3 = DatabricksJobsTool._deterministic_hash(data3)
+        hash3 = deterministic_hash(data3)
 
         self.assertNotEqual(hash1, hash3)
 
@@ -199,8 +200,8 @@ class TestJobsToolExecutionLimits(JobsToolCase):
             }
         }
 
-        complex_hash1 = DatabricksJobsTool._deterministic_hash(complex_data1)
-        complex_hash2 = DatabricksJobsTool._deterministic_hash(complex_data2)
+        complex_hash1 = deterministic_hash(complex_data1)
+        complex_hash2 = deterministic_hash(complex_data2)
 
         self.assertEqual(
             complex_hash1, complex_hash2

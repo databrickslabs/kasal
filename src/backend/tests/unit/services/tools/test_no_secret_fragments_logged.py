@@ -37,8 +37,6 @@ BEARER_PREFIX_STRIP = re.compile(r"\[\s*7\s*:\s*\]$")
 # allowed. Each entry must still match, so fixing one fails this test until the
 # entry is removed — the list can only shrink.
 KNOWN_OFFENDERS = {
-    # DEBUG, non-Bearer branch only: 20 characters of the SDK auth header.
-    ("utils/databricks_auth.py", "auth_header[:20]"),
     # INFO in the MLflow subprocess: "prefix" of the SPN auth header. Seven
     # characters is "Bearer " on the normal path, but token text otherwise.
     ("services/mlflow/mlflow_setup.py", "auth_header[:7]"),
@@ -157,8 +155,6 @@ REVIEWED_NOT_SECRET = {
     ("services/guardrails/demo/data_processing_count_guardrail.py", "config"),
     ("services/guardrails/demo/data_processing_guardrail.py", "config"),
     ("services/guardrails/demo/empty_data_processing_guardrail.py", "config"),
-    # Flow wiring: router routes.
-    ("services/flow_builder/modules/flow_processors.py", "route_task_configs"),
     # Already passed through the tool's own credential scrub.
     (
         "services/tools/powerbi_field_parameters_calculation_groups_tool.py",
@@ -172,10 +168,7 @@ REVIEWED_NOT_SECRET = {
     ("services/tools/genie_tool.py", "payload"),
     ("services/tools/perplexity_tool.py", "payload"),
     # Server RESPONSE headers, not the request's Authorization header.
-    ("repositories/databricks_volume_repository.py", "headers"),
-    ("services/tools/databricks_jobs_tool.py", "headers"),
-    # Reasoning effort ({"reasoning_effort": "low"}).
-    ("services/agent_builder/crew_preparation.py", "['reasoning_config']"),
+    ("services/tools/databricks_jobs_utils/client.py", "headers"),
     # The injected security preamble text, and whitelisted agent tuning
     # params (_ADDITIONAL_AGENT_PARAMS) copied from the agent spec.
     ("services/execution/kernel/agent_builder.py", "agent_kwargs"),

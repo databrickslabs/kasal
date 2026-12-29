@@ -6,7 +6,6 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import datetime
 from typing import (
     Any,
@@ -14,10 +13,7 @@ from typing import (
     AsyncIterator,
     Dict,
     List,
-    Mapping,
     Optional,
-    Tuple,
-    TypeVar,
     cast,
 )
 
@@ -44,6 +40,7 @@ from src.services.databricks.lakebase.installation_guard import (
     MIGRATION_REFUSED,
     refuse_when_installation_managed,
 )
+from src.services.databricks.lakebase.instance_listing import list_instance_page
 from src.services.databricks.lakebase.instance_ops import InstanceOps, InstancePorts
 from src.services.databricks.lakebase.migration import (
     LakebaseMigrationService,
@@ -90,10 +87,6 @@ except ImportError:
     DatabaseInstance = None  # type: ignore[misc,assignment]  # optional SDK feature
     LAKEBASE_AVAILABLE = False
 
-# Migration timeout constants
-
-T = TypeVar("T")
-
 logger_manager = LoggerManager.get_instance()
 logger = logging.getLogger(__name__)
 
@@ -106,56 +99,6 @@ def _stream_ports() -> StreamPorts:
         migration_service_cls=LakebaseMigrationService,
         settings=settings,
     )
-
-
-@dataclass(frozen=True)
-class _ListRequest:
-    """What one instance-listing call needs: the client, its headers and the filter."""
-
-    client: WorkspaceClient
-    headers: Dict[str, str]
-    search: Optional[str]
-
-
-def _as_mapping(value: object) -> Mapping[str, object]:
-    """``value`` if it is a mapping, else an empty mapping (SDK payloads are loosely typed)."""
-    return value if isinstance(value, Mapping) else {}
-
-
-def _as_dicts(value: object) -> List[Mapping[str, object]]:
-    """The mapping entries of a list payload; anything else yields no entries."""
-    if not isinstance(value, list):
-        return []
-    return [entry for entry in value if isinstance(entry, Mapping)]
-
-
-def _text(value: object) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def _autoscaling_capacity(proj: Mapping[str, object]) -> Optional[str]:
-    """``CU_min-max`` from a project's default endpoint settings, if both limits are set."""
-    status = _as_mapping(proj.get("status"))
-    des = _as_mapping(status.get("default_endpoint_settings"))
-    min_cu = des.get("autoscaling_limit_min_cu")
-    max_cu = des.get("autoscaling_limit_max_cu")
-    if isinstance(min_cu, (int, float, str)) and isinstance(max_cu, (int, float, str)):
-        return f"CU_{int(min_cu)}-{int(max_cu)}"
-    return None
-
-
-_Item = TypeVar("_Item")
-
-
-def _paginate(
-    items: List[_Item], page: int, page_size: int
-) -> Tuple[List[_Item], int, int, int]:
-    """One page of ``items``: ``(page_items, total, total_pages, clamped_page)``."""
-    total = len(items)
-    total_pages = max(1, (total + page_size - 1) // page_size)
-    page = max(1, min(page, total_pages))
-    start = (page - 1) * page_size
-    return items[start : start + page_size], total, total_pages, page
 
 
 class LakebaseService(BaseService):
@@ -241,147 +184,10 @@ class LakebaseService(BaseService):
 
         try:
             w = await self.get_workspace_client()
-
-            # Build org-id header
-            headers: Dict[str, str] = {"Accept": "application/json"}
-            if w.config.workspace_id:
-                headers["X-Databricks-Org-Id"] = str(w.config.workspace_id)
-            request = _ListRequest(client=w, headers=headers, search=search)
-
-            # --- 1. Provisioned instances (one page from REST API) ---
-            items: List[Dict[str, object]] = []
-            self._list_provisioned_items(request, items)
-            provisioned_names = {i["name"] for i in items}
-
-            # --- 2. Autoscaling projects (paginated REST API) ---
-            # Collect enough projects to fill the requested page.
-            self._list_autoscaling_items(
-                request, items, provisioned_names, page * page_size
-            )
-
-            page_items, total, total_pages, page = _paginate(items, page, page_size)
-            self._resolve_autoscaling_dns(request, page_items)
-
-            return {
-                "items": page_items,
-                "total": total,
-                "page": page,
-                "page_size": page_size,
-                "total_pages": total_pages,
-                "has_more": page < total_pages,
-            }
+            return list_instance_page(w, search, page, page_size)
         except Exception as e:
             logger.error(f"Error listing Lakebase instances: {e}")
             raise
-
-    def _list_provisioned_items(
-        self, request: "_ListRequest", items: List[Dict[str, object]]
-    ) -> None:
-        """Append the provisioned instances matching the search to ``items``."""
-        try:
-            resp = _as_mapping(
-                request.client.api_client.do(
-                    "GET",
-                    "/api/2.0/database/instances",
-                    query={"page_size": 100},
-                    headers=request.headers,
-                )
-            )
-            for inst_data in _as_dicts(resp.get("database_instances")):
-                name = _text(inst_data.get("name"))
-                if request.search and request.search.lower() not in name.lower():
-                    continue
-                items.append(
-                    {
-                        "name": name,
-                        "state": inst_data.get("state"),
-                        "capacity": inst_data.get("capacity"),
-                        "read_write_dns": inst_data.get("read_write_dns"),
-                        "node_count": inst_data.get("node_count"),
-                        "type": "provisioned",
-                    }
-                )
-        except Exception as e:
-            logger.warning(f"Error listing provisioned instances: {e}")
-
-    def _list_autoscaling_items(
-        self,
-        request: "_ListRequest",
-        items: List[Dict[str, object]],
-        provisioned_names: set,
-        needed: int,
-    ) -> None:
-        """Append autoscaling projects, page by page, until ``needed`` items are seen.
-
-        The REST API max page_size is 100 and doesn't support search, so pages
-        are fetched until there are enough matching results.
-        """
-        try:
-            pg_token: Optional[str] = None
-            while True:
-                query: Dict[str, object] = {"page_size": 100}
-                if pg_token:
-                    query["page_token"] = pg_token
-
-                resp = _as_mapping(
-                    request.client.api_client.do(
-                        "GET",
-                        "/api/2.0/postgres/projects",
-                        query=query,
-                        headers=request.headers,
-                    )
-                )
-
-                for proj in _as_dicts(resp.get("projects")):
-                    proj_name = _text(proj.get("name")).removeprefix("projects/")
-                    if proj_name in provisioned_names:
-                        continue
-                    if (
-                        request.search
-                        and request.search.lower() not in proj_name.lower()
-                    ):
-                        continue
-                    items.append(
-                        {
-                            "name": proj_name,
-                            "state": "AVAILABLE",
-                            "capacity": _autoscaling_capacity(proj),
-                            "read_write_dns": None,
-                            "node_count": None,
-                            "type": "autoscaling",
-                        }
-                    )
-
-                pg_token = _text(resp.get("next_page_token")) or None
-                # Stop if no more pages or we have enough items
-                if not pg_token or len(items) >= needed:
-                    break
-        except Exception as e:
-            logger.warning(f"Error listing autoscaling projects: {e}")
-
-    def _resolve_autoscaling_dns(
-        self, request: "_ListRequest", page_items: List[Dict[str, object]]
-    ) -> None:
-        """Look up the read-write host of each autoscaling item on this page, lazily."""
-        for item in page_items:
-            if item["type"] == "autoscaling" and not item.get("read_write_dns"):
-                try:
-                    ep_resp = _as_mapping(
-                        request.client.api_client.do(
-                            "GET",
-                            f"/api/2.0/postgres/projects/{item['name']}/branches/production/endpoints",
-                            query={"page_size": 1},
-                            headers=request.headers,
-                        )
-                    )
-                    for ep in _as_dicts(ep_resp.get("endpoints")):
-                        hosts = _as_mapping(_as_mapping(ep.get("status")).get("hosts"))
-                        host = hosts.get("host")
-                        if host:
-                            item["read_write_dns"] = host
-                            break
-                except Exception as exc:
-                    logger.debug("Lakebase endpoint lookup skipped: %s", exc)
 
     def _config_repo(self) -> DatabaseConfigRepository:
         if self.config_repository is None:

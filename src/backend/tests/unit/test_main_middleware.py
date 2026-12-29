@@ -77,8 +77,8 @@ class TestExceptionHandlers:
         """Test kasal_error_handler function directly."""
         import json
 
+        from src.core.exception_handlers import kasal_error_handler
         from src.core.exceptions import KasalError
-        from src.main import kasal_error_handler
 
         exc = KasalError(status_code=400, detail="test error")
         mock_request = MagicMock()
@@ -92,7 +92,7 @@ class TestExceptionHandlers:
     async def test_value_error_handler_returns_400(self):
         import json
 
-        from src.main import value_error_handler
+        from src.core.exception_handlers import value_error_handler
 
         exc = ValueError("bad value input")
         mock_request = MagicMock()
@@ -106,7 +106,7 @@ class TestExceptionHandlers:
     async def test_generic_error_handler_returns_500(self):
         import json
 
-        from src.main import generic_error_handler
+        from src.core.exception_handlers import generic_error_handler
 
         exc = RuntimeError("some unexpected error")
         mock_request = MagicMock()
@@ -127,7 +127,7 @@ class TestLocalDevAuthMiddleware:
 
     @pytest.mark.asyncio
     async def test_injects_email_header_when_missing(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         received_scopes = []
 
@@ -148,7 +148,7 @@ class TestLocalDevAuthMiddleware:
 
     @pytest.mark.asyncio
     async def test_does_not_inject_when_email_header_present(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         received_scopes = []
 
@@ -170,7 +170,7 @@ class TestLocalDevAuthMiddleware:
 
     @pytest.mark.asyncio
     async def test_does_not_inject_when_x_auth_request_email_present(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         received_scopes = []
 
@@ -191,7 +191,7 @@ class TestLocalDevAuthMiddleware:
 
     @pytest.mark.asyncio
     async def test_passthrough_for_non_http_scope(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         called = []
 
@@ -215,7 +215,7 @@ class TestSecurityHeadersMiddleware:
 
     @pytest.mark.asyncio
     async def test_adds_security_headers_to_http_response(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         sent_messages = []
 
@@ -248,7 +248,7 @@ class TestSecurityHeadersMiddleware:
 
     @pytest.mark.asyncio
     async def test_does_not_add_headers_to_non_response_start(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         sent_messages = []
 
@@ -275,7 +275,7 @@ class TestSecurityHeadersMiddleware:
 
     @pytest.mark.asyncio
     async def test_passthrough_for_non_http_scope(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         called = []
 
@@ -289,13 +289,13 @@ class TestSecurityHeadersMiddleware:
         assert called == ["lifespan"]
 
     def test_csp_header_value(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         assert "default-src" in SecurityHeadersMiddleware._CSP
         assert "script-src" in SecurityHeadersMiddleware._CSP
 
     def test_security_headers_list(self):
-        from src.main import SecurityHeadersMiddleware
+        from src.core.security_headers import SecurityHeadersMiddleware
 
         header_names = [h[0] for h in SecurityHeadersMiddleware._SECURITY_HEADERS]
         assert b"content-security-policy" in header_names
@@ -364,39 +364,39 @@ class TestLocalDevAuthGate:
     Apps, cannot be switched on there, and is an explicit opt-out elsewhere."""
 
     def test_off_inside_databricks_apps_even_when_asked_for(self, monkeypatch):
-        from src.main import _local_dev_auth_enabled
+        from src.core.local_dev_auth import local_dev_auth_enabled
 
         monkeypatch.setenv("DATABRICKS_APP_NAME", "kasal")
         monkeypatch.delenv("LOCAL_DEV_AUTH", raising=False)
-        assert _local_dev_auth_enabled() is False
+        assert local_dev_auth_enabled() is False
         monkeypatch.setenv("LOCAL_DEV_AUTH", "true")
-        assert _local_dev_auth_enabled() is False
+        assert local_dev_auth_enabled() is False
 
     def test_an_explicit_opt_in_outside_production(self, monkeypatch):
-        from src.main import _local_dev_auth_enabled
+        from src.core.local_dev_auth import local_dev_auth_enabled
 
         monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
         monkeypatch.delenv("ENVIRONMENT", raising=False)
         monkeypatch.delenv("LOCAL_DEV_AUTH", raising=False)
-        assert _local_dev_auth_enabled() is False  # absent: unauthenticated
+        assert local_dev_auth_enabled() is False  # absent: unauthenticated
         monkeypatch.setenv("LOCAL_DEV_AUTH", "true")
-        assert _local_dev_auth_enabled() is True
+        assert local_dev_auth_enabled() is True
         monkeypatch.setenv("LOCAL_DEV_AUTH", "false")
-        assert _local_dev_auth_enabled() is False
+        assert local_dev_auth_enabled() is False
 
     def test_refused_when_the_environment_says_production(self, monkeypatch):
-        from src.main import _local_dev_auth_enabled
+        from src.core.local_dev_auth import local_dev_auth_enabled
 
         monkeypatch.delenv("DATABRICKS_APP_NAME", raising=False)
         monkeypatch.setenv("ENVIRONMENT", "production")
         monkeypatch.setenv("LOCAL_DEV_AUTH", "true")
-        assert _local_dev_auth_enabled() is False
+        assert local_dev_auth_enabled() is False
 
 
 class TestLocalDevAuthDisabled:
     @pytest.mark.asyncio
     async def test_nothing_is_injected_when_disabled(self):
-        from src.main import LocalDevAuthMiddleware
+        from src.core.local_dev_auth import LocalDevAuthMiddleware
 
         received = []
 

@@ -34,7 +34,6 @@ from typing import (
     Dict,
     List,
     Literal,
-    Mapping,
     Optional,
     Tuple,
     Union,
@@ -42,7 +41,6 @@ from typing import (
 )
 
 import litellm
-from litellm import CustomLogger
 from litellm.types.caching import LiteLLMCacheType
 
 # Imported for their effect or re-exported, so they read as unused here:
@@ -60,7 +58,7 @@ from src.core.llm import (  # noqa: F401 - applies context-limit registration
 from src.core.llm.subprocess_token import (
     set_subprocess_user_token as set_subprocess_user_token,
 )
-from src.core.llm.transport import LLM, OpenAICompletion
+from src.core.llm.transport import OpenAICompletion
 from src.core.llm.usage_telemetry import register_usage_telemetry
 from src.core.logger import LoggerManager
 from src.schemas.model_provider import ModelProvider
@@ -69,15 +67,18 @@ from src.services.llm.call_options import (
     is_http_400,
     merge_extra_headers,
     served_model_names,
-    usage_auth,
     usage_limits,
 )
-from src.services.llm.context_windows import register_seeded_context_windows
+from src.services.llm.context_windows import (
+    register_context_window,
+    register_seeded_context_windows,
+)
 from src.services.llm.fallback_candidates import load_fallback_candidates
 from src.services.llm.group_context import get_group_id_from_context
 from src.services.llm.handlers.databricks_retry_llm import DatabricksRetryLLM
-from src.services.llm.handlers.vllm import VLLMFunctionCallingLLM
-from src.services.llm.params import resolve as resolve_llm_params
+from src.services.llm.litellm_usage import complete_with_usage, litellm_file_logger
+from src.services.llm.llm_builders import databricks_llm, provider_llm
+from src.services.llm.params import sampling_params
 from src.services.llm.provider_routing import (
     _DATABRICKS_OPENAI_RESPONSES_MODELS as _DATABRICKS_OPENAI_RESPONSES_MODELS,
 )
@@ -88,24 +89,17 @@ from src.services.llm.provider_routing import (
     log_model_choice,
     route_provider,
 )
-from src.services.llm.provider_routing import (
-    uses_databricks_responses_api as _uses_databricks_responses_api,
-)
 from src.services.llm.wire_params import (
     DEFAULT_THINKING_BUDGET_TOKENS as DEFAULT_THINKING_BUDGET_TOKENS,
 )
 from src.services.llm.wire_params import (
-    LLMParams,
     ModelSpec,
     apply_extended_thinking,
     catalogue_temperature,
-    databricks_params,
     provider_params,
-    responses_base_url,
 )
 from src.services.settings.api_keys import ApiKeysService as ApiKeysService
 from src.services.settings.models import ModelConfigService
-from src.utils.coercion import positive_int
 from src.utils.databricks_url_utils import DatabricksURLUtils as DatabricksURLUtils
 from src.utils.telemetry import send_logfood_telemetry
 from src.utils.user_context import UserContext
@@ -162,104 +156,13 @@ log_file_path = os.path.join(log_dir, "llm.log")
 logger = logging.getLogger(__name__)
 
 
-def _responses_output_cap(model_config: Dict[str, Any]) -> Dict[str, int]:
-    """``output_token_cap`` from the model's settings, when it sets one."""
-    cap = (model_config.get("params") or {}).get("output_token_cap")
-    return {"output_token_cap": int(cap)} if cap else {}
-
-
-def _vllm_llm(
-    llm_params: Dict[str, Any], model_config: Dict[str, Any]
-) -> Optional[VLLMFunctionCallingLLM]:
-    """The vLLM function-calling LLM, unless the model turned tool calling off.
-
-    Per-model settings (Configuration → Models), formerly the
-    VLLM_SUPPORTS_TOOLS / VLLM_TOOL_CHOICE env vars.
-    """
-    params = model_config.get("params") or {}
-    if not params.get("supports_tools", True):
-        return None
-    return VLLMFunctionCallingLLM(
-        **llm_params, tool_choice=str(params.get("tool_choice", "auto"))
-    )
-
-
 logger.setLevel(logging.DEBUG)
-
-
-def _refused_params(
-    model_config_dict: Dict[str, Any], served_model: Optional[str]
-) -> List[str]:
-    """Parameter names to strip before the request is built.
-
-    The union of two sources, and both are needed:
-
-    * ``ModelConfig.unsupported_params`` — the hand-declared list. It is the
-      escape hatch for an endpoint nobody has measured, and for a workspace whose
-      serving config differs from ours.
-    * ``core.llm.model_capabilities`` — MEASURED refusals. This is what makes the
-      filter real: the column was empty for all 63 seeded models, so the filter
-      existed and stripped nothing, and `temperature` went to claude-opus-5 as a
-      400 in production.
-
-    Union rather than either/or so a declaration can only ever ADD to what we
-    know, never quietly cancel a measured refusal.
-
-    Matched on the SERVED model name with the catalogue key as a fallback: the key
-    is a Kasal alias and can differ from what the endpoint runs.
-    """
-    from src.core.llm.model_capabilities import refused_params
-
-    declared = model_config_dict.get("unsupported_params") or []
-    measured = refused_params(served_model) or refused_params(
-        model_config_dict.get("key")
-    )
-    return sorted({str(name) for name in declared} | set(measured))
-
-
-def _register_context_window(
-    model_name: str, context_window: Any, *, keys: tuple[str, ...] = ()
-) -> None:
-    """Teach the transport one model's context window.
-
-    The single writer for LLM_CONTEXT_WINDOW_SIZES. Three places used to write
-    it inline — the seeded-catalogue loop below, the crew subprocess bootstrap
-    (``agent_builder/process_executor``), and the per-model registration that
-    covers models a user created, which live only in the database. They agreed
-    on the hard part (which key spellings a lookup might use) and differed on
-    everything else: only one validated the value, none were idempotent, and a
-    missing window silently became 128,000.
-
-    ``keys`` are the spellings to register in addition to the bare name — the
-    lookup is by exact key and callers differ on which prefix they carry. When
-    omitted, the "openai/" routing prefix is assumed, which is what the custom
-    and self-hosted OpenAI-compatible endpoints are called with.
-
-    Never raises: a window that cannot be registered leaves the model unknown,
-    which routes through the transport's cautious fallbacks. A WRONG window
-    would be worse, so a value that is not a positive int is refused rather
-    than defaulted.
-    """
-    window = positive_int(context_window)
-    if window is None or not model_name:
-        return
-    try:
-        from src.core.llm.transport import LLM_CONTEXT_WINDOW_SIZES
-
-        for key in (model_name, *(keys or (f"openai/{model_name}",))):
-            if LLM_CONTEXT_WINDOW_SIZES.get(key) != window:
-                LLM_CONTEXT_WINDOW_SIZES[key] = window
-                logger.debug("Registered context window for %s: %d tokens", key, window)
-    except Exception as reg_err:  # noqa: BLE001 - never fail a run over this
-        logger.debug(
-            "Could not register context window for %s: %s", model_name, reg_err
-        )
 
 
 # Register the seeded catalogue's context windows with the engine (see
 # services/llm/context_windows.py for why this is CRITICAL).
 try:
-    register_seeded_context_windows(_register_context_window)
+    register_seeded_context_windows(register_context_window)
 except Exception as reg_err:
     logger.warning(f"Could not register Databricks models with CrewAI: {reg_err}")
 
@@ -283,52 +186,6 @@ if not logger.handlers:
 
 logger.info(f"LLM operations log file: {log_file_path}")
 
-
-class LiteLLMFileLogger(CustomLogger):
-    """Logs LiteLLM calls to the llm.log file using the module logger."""
-
-    def log_success_event(
-        self, kwargs: Dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-    ) -> None:
-        model = kwargs.get("model", "unknown")
-        duration = (
-            (end_time - start_time).total_seconds()
-            if hasattr(end_time - start_time, "total_seconds")
-            else 0
-        )
-        usage = {}
-        if hasattr(response_obj, "usage") and response_obj.usage:
-            usage = {
-                "prompt_tokens": getattr(response_obj.usage, "prompt_tokens", 0),
-                "completion_tokens": getattr(
-                    response_obj.usage, "completion_tokens", 0
-                ),
-                "total_tokens": getattr(response_obj.usage, "total_tokens", 0),
-            }
-        logger.info(
-            f"LLM success: model={model}, duration={duration:.2f}s, usage={usage}"
-        )
-
-    def log_failure_event(
-        self, kwargs: Dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-    ) -> None:
-        model = kwargs.get("model", "unknown")
-        exception = kwargs.get("exception", "unknown error")
-        logger.error(f"LLM failure: model={model}, error={exception}")
-
-    async def async_log_success_event(
-        self, kwargs: Dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-    ) -> None:
-        self.log_success_event(kwargs, response_obj, start_time, end_time)
-
-    async def async_log_failure_event(
-        self, kwargs: Dict[str, Any], response_obj: Any, start_time: Any, end_time: Any
-    ) -> None:
-        self.log_failure_event(kwargs, response_obj, start_time, end_time)
-
-
-# Create logger instance
-litellm_file_logger = LiteLLMFileLogger()
 
 # Token telemetry used to be a litellm CustomLogger registered here on
 # litellm.callbacks / success_callback. litellm is no longer on the path of
@@ -377,8 +234,8 @@ _configure_litellm_caching()
 # DATABRICKS_TOKEN and to call mlflow.set_experiment. The wrapper had no
 # callers at all — get_llm returns the built LLM directly.
 
-# File logging for the litellm path (completion_with_usage only — see the scope
-# note above). Token telemetry is NOT registered here any more: it listens on the
+# File logging for the litellm path (``litellm_usage``: completion_with_usage
+# only — see the scope note above). Token telemetry is NOT registered here any more: it listens on the
 # engine's event bus so it covers every call, not just this one.
 litellm.success_callback = [litellm_file_logger]
 litellm.failure_callback = [litellm_file_logger]
@@ -399,13 +256,6 @@ def _reply(
         return result
     served = getattr(llm, "served_model", None)
     return result, served if isinstance(served, str) and served else resolved
-
-
-def _retry_llm(llm_params: Mapping[str, object]) -> DatabricksRetryLLM:
-    """The Databricks retry wrapper, wired to rebuild its fallback models here."""
-    return DatabricksRetryLLM(
-        **llm_params, fallback_builder=LLMManager.configure_kasal_llm
-    )
 
 
 def _llm_span() -> AbstractContextManager[object]:
@@ -498,21 +348,6 @@ async def _model_config(model_name: str, group_id: str) -> Tuple[str, Dict[str, 
     return model_name, model_config_dict
 
 
-def _sampling_params(
-    model_config_dict: Dict[str, Any], model_name_value: str
-) -> Dict[str, object]:
-    """Declared sampling parameters, filtered by what this endpoint accepts.
-
-    One resolve() for every provider — see services/llm/params. Unset stays
-    unset: a model with no `params` sends exactly what it sent before this
-    existed.
-    """
-    return resolve_llm_params(
-        model_config_dict.get("params"),
-        unsupported=_refused_params(model_config_dict, model_name_value),
-    )
-
-
 async def _databricks_route(model: str, group_id: str) -> ProviderRoute:
     """``databricks_route``; the unified auth module is required, no fallback."""
     try:
@@ -523,69 +358,6 @@ async def _databricks_route(model: str, group_id: str) -> ProviderRoute:
         raise ImportError(
             "databricks_auth module is required for Databricks authentication"
         ) from exc
-
-
-async def _databricks_llm(
-    model_config_dict: Dict[str, Any],
-    spec: ModelSpec,
-    temperature: Optional[float],
-    group_id: str,
-) -> OpenAICompletion:
-    """A Databricks-served model: the Responses adapter or the retry wrapper."""
-    route = await _databricks_route(spec.name, group_id)
-    llm_params = databricks_params(spec, route, temperature)
-
-    # Route every Databricks-hosted OpenAI endpoint documented for the
-    # native Responses API through the same adapter. In particular,
-    # GPT-5.6 chat completions reject function tools while reasoning is
-    # enabled; Responses supports both together.
-    # DatabricksResponsesLLM extends OpenAICompletion with:
-    #  - phase preservation (prevents early stopping / skipped tool calls)
-    #  - stop-word suppression (GPT-5 reasoning rejects 'stop')
-    #  - diagnostic logging for tool-calling debugging
-    if _uses_databricks_responses_api(spec.name):
-        from src.services.llm.handlers.databricks_responses_llm import (
-            DatabricksResponsesLLM,
-        )
-
-        return DatabricksResponsesLLM(
-            model=spec.name,
-            api_key=route.api_key,
-            base_url=responses_base_url(route.api_base, spec.name),
-            timeout=300,
-            max_tokens=llm_params.get("max_completion_tokens")
-            or llm_params.get("max_tokens"),
-            **_responses_output_cap(model_config_dict),
-        )
-
-    # Use DatabricksRetryLLM for all other Databricks models (GPT-OSS, Llama, Claude, etc.)
-    # Provides retry logic for empty responses, rate limits, and message sanitization.
-    # Databricks-specific message sanitization (empty content, Llama format,
-    # Gemini system-prompt merge and $ref resolution) happens inside call().
-    llm_params.update(_sampling_params(model_config_dict, spec.name))
-    logger.info(f"Using DatabricksRetryLLM wrapper for Databricks model: {spec.name}")
-    return _retry_llm(llm_params)
-
-
-def _provider_llm(
-    llm_params: LLMParams, spec: ModelSpec, model_config_dict: Dict[str, Any]
-) -> OpenAICompletion:
-    """The LLM for every provider but Databricks.
-
-    Self-hosted vLLM: a subclass that states tool_choice explicitly rather than
-    inheriting the endpoint's default (see handlers/vllm.py). It used to pin
-    "required" on the opening turn; it now sends "auto", overridable per
-    deployment with VLLM_TOOL_CHOICE. Native function calling needs no help from
-    us — the transport reports every model as tool-capable — and the max_tokens
-    clamp that also lived there is now OpenAICompletion._clamp_output_budget,
-    protecting every provider.
-    """
-    if spec.provider == ModelProvider.VLLM and (
-        vllm := _vllm_llm(llm_params, model_config_dict)
-    ):
-        return vllm
-
-    return LLM(**llm_params)
 
 
 class LLMManager:
@@ -766,54 +538,15 @@ class LLMManager:
         Returns ``{"content": str, "usage": dict}``. Reuses the centralized auth,
         User-Agent telemetry, and MLflow span that ``completion()`` uses.
         """
-        import litellm
-
         group_id = LLMManager._get_group_id_from_context(required=True)
         llm = await LLMManager.configure_kasal_llm(model, group_id, temperature)
-
-        # Read the resolved transport params off the configured LLM so we reuse
-        # the exact auth/base/model resolution (OBO/SPN/PAT) without forking it.
-        call_kwargs: Dict[str, Any] = {
-            "model": getattr(llm, "model", None) or model,
-            "messages": messages,
-            "temperature": temperature,
-        }
-        call_kwargs.update(usage_auth(llm, model))
-        call_kwargs.update(usage_limits(llm, max_tokens, extra_headers))
-
-        # This is the ONE remaining direct litellm call in kasal (everything else
-        # goes through the engine). A litellm.completion monkey patch used to
-        # sanitize messages for Databricks on its behalf; that patch is gone, so
-        # apply the sanitizer explicitly — Databricks rejects assistant messages
-        # whose content is empty while carrying tool_calls.
-        if isinstance(messages, list):
-            DatabricksRetryLLM._sanitize_messages_for_databricks(messages)
-
-        start_time = time.time()
-        resp = await asyncio.to_thread(lambda: litellm.completion(**call_kwargs))
-        duration = time.time() - start_time
-
-        content = ""
-        try:
-            content = resp.choices[0].message.content or ""
-        except Exception:  # noqa: BLE001 — defensive extraction
-            content = ""
-        usage: Dict[str, Any] = {}
-        try:
-            u = getattr(resp, "usage", None)
-            if u is not None:
-                usage = u.model_dump() if hasattr(u, "model_dump") else dict(u)
-        except Exception:  # noqa: BLE001
-            usage = {}
-
-        cache_read = (
-            usage.get("cache_read_input_tokens") or usage.get("cache_read_tokens") or 0
+        return await complete_with_usage(
+            llm,
+            messages,
+            model,
+            temperature,
+            usage_limits(llm, max_tokens, extra_headers),
         )
-        logger.info(
-            f"LLM completion_with_usage: model={model}, duration={duration:.2f}s, "
-            f"response_length={len(content)}, cache_read_input_tokens={cache_read}"
-        )
-        return {"content": content, "usage": usage}
 
     @staticmethod
     async def configure_kasal_llm(
@@ -857,7 +590,7 @@ class LLMManager:
         # Observed on a custom 131,072-token model: no clamp, a budget derived
         # from the agent's own figure, and a 139,516-token request that the
         # server refused.
-        _register_context_window(
+        register_context_window(
             model_name_value, model_config_dict.get("context_window")
         )
 
@@ -875,7 +608,14 @@ class LLMManager:
             reasoning_effort=model_config_dict.get("reasoning_effort"),
         )
         if provider == ModelProvider.DATABRICKS:
-            return await _databricks_llm(model_config_dict, spec, temperature, group_id)
+            route = await _databricks_route(spec.name, group_id)
+            return databricks_llm(
+                model_config_dict,
+                spec,
+                route,
+                temperature,
+                LLMManager.configure_kasal_llm,
+            )
 
         # Every other provider: where it is served, then what to send it.
         route = await route_provider(
@@ -884,11 +624,11 @@ class LLMManager:
             )
         )
         llm_params = provider_params(spec, route, temperature)
-        llm_params.update(_sampling_params(model_config_dict, model_name_value))
+        llm_params.update(sampling_params(model_config_dict, model_name_value))
         apply_extended_thinking(llm_params, spec, route.model)
 
         logger.info(f"Creating LLM with model: {route.model}")
-        return _provider_llm(llm_params, spec, model_config_dict)
+        return provider_llm(llm_params, spec, model_config_dict)
 
     @staticmethod
     async def get_llm(

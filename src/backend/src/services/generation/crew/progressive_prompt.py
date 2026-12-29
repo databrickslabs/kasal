@@ -8,7 +8,9 @@ patched and logged.
 import json
 from typing import Dict, List, Optional, Tuple
 
+from src.schemas.crew import CrewStreamingRequest
 from src.services.generation.crew.progressive_caps import GenerationCaps
+from src.services.generation.crew.progressive_state import PlanInput
 
 #: Prepended to the plan template only when the dedicated plan template is
 #: missing (a DB seeded before it existed) and the full generate_crew one is used.
@@ -122,3 +124,25 @@ def plan_messages(system_text: str, user_message: str) -> List[Dict[str, str]]:
         + _few_shots()
         + [{"role": "user", "content": user_message}]
     )
+
+
+def plan_call_messages(
+    request: CrewStreamingRequest, system_message: str, inputs: PlanInput
+) -> Tuple[str, List[Dict[str, str]]]:
+    """The plan call's user turn and its whole message list.
+
+    The plan is made against what the USER actually typed, not the LLM rewrite
+    the dispatcher passes as ``prompt`` (which grows steps the user never named).
+    """
+    system_cap, cap_instruction = plan_constraints(inputs.caps)
+    typed = getattr(request, "original_prompt", None)
+    planning_prompt = (
+        typed if isinstance(typed, str) and typed.strip() else request.prompt
+    )
+    user_message = plan_user_message(
+        planning_prompt, cap_instruction, inputs.mcp_capabilities
+    )
+    messages = plan_messages(
+        system_cap + system_message + inputs.exemplars, user_message
+    )
+    return user_message, messages

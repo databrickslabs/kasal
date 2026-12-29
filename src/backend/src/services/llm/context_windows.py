@@ -8,11 +8,15 @@ summarize when needed, leading to empty responses from models like Qwen that
 silently fail when context is too large.
 
 Models a user created live only in the database; ``LLMManager`` registers those
-one at a time when it configures them.
+one at a time when it configures them. Both go through
+``register_context_window``, the one writer of LLM_CONTEXT_WINDOW_SIZES.
 """
 
 import logging
 from typing import Protocol, Tuple
+
+from src.core.llm.transport import LLM_CONTEXT_WINDOW_SIZES
+from src.utils.coercion import positive_int
 
 # The manager's logger, on purpose: these lines have always been written there.
 logger = logging.getLogger("src.services.llm.manager")
@@ -38,8 +42,40 @@ _PROVIDER_PREFIXES = {
 }
 
 
+def register_context_window(
+    model_name: str, context_window: object, *, keys: Tuple[str, ...] = ()
+) -> None:
+    """Teach the transport one model's context window.
+
+    The single writer for LLM_CONTEXT_WINDOW_SIZES. Three places used to write
+    it inline — the seeded-catalogue loop below, the crew subprocess bootstrap
+    (``agent_builder/process_executor``), and the per-model registration that
+    covers models a user created, which live only in the database. They agreed
+    on the hard part (which key spellings a lookup might use) and differed on
+    everything else: only one validated the value, none were idempotent, and a
+    missing window silently became 128,000.
+
+    ``keys`` are the spellings to register in addition to the bare name — the
+    lookup is by exact key and callers differ on which prefix they carry. When
+    omitted, the "openai/" routing prefix is assumed, which is what the custom
+    and self-hosted OpenAI-compatible endpoints are called with.
+
+    Never raises: a window that cannot be registered leaves the model unknown,
+    which routes through the transport's cautious fallbacks. A WRONG window
+    would be worse, so a value that is not a positive int is refused rather
+    than defaulted.
+    """
+    window = positive_int(context_window)
+    if window is None or not model_name:
+        return
+    for key in (model_name, *(keys or (f"openai/{model_name}",))):
+        if LLM_CONTEXT_WINDOW_SIZES.get(key) != window:
+            LLM_CONTEXT_WINDOW_SIZES[key] = window
+            logger.debug("Registered context window for %s: %d tokens", key, window)
+
+
 class RegisterWindow(Protocol):
-    """The single writer for LLM_CONTEXT_WINDOW_SIZES (``LLMManager``'s)."""
+    """The single writer for LLM_CONTEXT_WINDOW_SIZES (``register_context_window``)."""
 
     def __call__(
         self, model_name: str, context_window: object, *, keys: Tuple[str, ...] = ...

@@ -5,14 +5,12 @@ from typing import Any, Sequence
 from src.core.logger import LoggerManager
 from src.services.execution.harnesses import active_harness
 from src.services.execution.kernel.execution_callback import create_execution_callbacks
+from src.services.flow_builder.conversation.reuse import emit_reused
 from src.services.flow_builder.modules.flow_conditions import state_snapshot
-from src.services.flow_builder.modules.flow_methods import (
-    _emit_checkpoint_restored,
-    collect_task_agents,
-    crew_inputs_from_state,
-    extract_final_answer,
-    get_model_context_limits,
-)
+from src.services.flow_builder.modules.flow_crew_agents import collect_task_agents
+from src.services.flow_builder.modules.flow_crew_run import crew_inputs_from_state
+from src.services.flow_builder.modules.flow_final_answer import extract_final_answer
+from src.services.flow_builder.modules.flow_methods import get_model_context_limits
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
@@ -78,7 +76,7 @@ def route_listener_factory(
         # On approval resume, already completed branches must not execute again.
         if replay_output is not None:
             if route_crew_name_param:
-                _emit_checkpoint_restored(route_crew_name_param, replay_output)
+                emit_reused(route_crew_name_param, replay_output)
             self.state[route_listener_method_name] = replay_output
             if route_crew_name_param:
                 self.state[route_crew_name_param] = replay_output

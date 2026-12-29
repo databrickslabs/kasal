@@ -136,7 +136,7 @@ class TestJobsToolSetup(JobsToolCase):
         # Should not show warning
         self.assertIsNotNone(tool)
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     def test_get_auth_headers_with_pat(self, mock_session):
         """Test _get_auth_headers with PAT token"""
         tool = DatabricksJobsTool(tool_config=self.tool_config)
@@ -165,7 +165,7 @@ class TestJobsToolSetup(JobsToolCase):
         self.assertIn("group_id is required", str(cm.exception))
         mock_get_api_key.assert_not_called()
 
-    @patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession")
+    @patch("src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession")
     @patch(
         "src.services.settings.api_keys.ApiKeysService.get_provider_api_key",
         new_callable=AsyncMock,

@@ -8,7 +8,9 @@ for use as a Kasal tool.
 Heavy lifting is delegated to:
   - table_processor.py  (per-table translation pipeline)
   - artifact_cascade.py (cross-table reclassification, grouping, counting)
-  - switch_measure_builder.py, dax_var_chain.py, scan_columns.py (helpers)
+  - pipeline_tables.py  (phase 0/1 allocation and table collection, generated names)
+  - pipeline_slicers.py (selector-measure steps, option slicer_parameters)
+  - switch_measure_builder.py, dax_var_chain.py (helpers)
   - pipeline_results.py (serialized results + metadata lint)
 """
 
@@ -17,7 +19,6 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from dataclasses import replace
 from typing import Any, Unpack
 
 from . import (
@@ -27,6 +28,8 @@ from . import (
     helper_measures,
     multi_fact_views,
     pipeline_emission,
+    pipeline_slicers,
+    pipeline_tables,
     prior_year,
     prior_year_mixed,
     what_if_values,
@@ -37,7 +40,7 @@ from .artifact_cascade import (
     group_by_table,
 )
 from .calc_column_views import translated_calc_names
-from .data_classes import MetricViewSpec, ScanTableInfo, TableInfo, TranslationResult
+from .data_classes import MetricViewSpec, TableInfo, TranslationResult
 from .dax_translator import DaxTranslator
 from .dax_var_chain import extract_divide_args, resolve_var_chain
 from .dimension_tables import apply_dimension_tables
@@ -57,7 +60,6 @@ from .pipeline_setup import (
 )
 from .pipeline_spec_steps import (
     clean_unresolved_vars,
-    generated_view_sql,
     rebuild_comment,
     reclassify_secondary_allocations,
     sanitize_spec_measures,
@@ -65,18 +67,8 @@ from .pipeline_spec_steps import (
     validate_filter_consistency,
 )
 from .replacing_filters import ReplacingFilter
-from .scan_columns import extract_columns_from_scan, extract_source_table_from_scan
 from .scan_data_parser import raw_m_by_table
-from .slicer_parameters import (
-    SlicerReport,
-    SlicerScope,
-    ViewSlicerPlan,
-    connected_tables,
-    plan_view,
-    rehome_candidates,
-    slicer_parameters_enabled,
-    unplaced_candidates,
-)
+from .slicer_parameters import SlicerReport
 from .slicer_reoffer import settle_selection
 from .source_column_pass import note_calc_key_joins
 from .source_column_spelling import spellings
@@ -110,33 +102,9 @@ from .table_processor import (
 )
 from .table_unflatten import UnflattenPolicy
 from .unplaced_measures import collect_unplaced
-from .utils import to_snake_case
 from .yaml_emitter import emit_yaml
 
 logger = logging.getLogger(__name__)
-
-
-def _skip_stat(tinfo: TableInfo) -> dict:
-    from .mquery_parser import classify_mquery_source
-
-    """Build a skip stat that classifies WHY a table produced no view and
-    carries the original M-query so it can be emitted as a note (mirrors
-    how untranslatable measures are surfaced)."""
-    raw = getattr(tinfo, "raw_transpiled_sql", "") or ""
-    category, reason = classify_mquery_source(raw)
-    return {
-        "total": 0,
-        "translated": 0,
-        "untranslatable": 0,
-        "cross_table": 0,
-        "base": 0,
-        "dax": 0,
-        "skipped": True,
-        "skip_reason": reason,
-        "skip_category": category,
-        # original M-query, capped, for the "not emitted" note in the report
-        "original_mquery": raw[:2000],
-    }
 
 
 class MetricViewPipeline:
@@ -311,24 +279,24 @@ class MetricViewPipeline:
         disconnected_totals.take_out(
             self.mapping, self.mquery_tables, self._model_relationships, self.config
         )
-        self._allocate_by_columns()
-        self._rehome_slicer_measures()
+        pipeline_tables.allocate_by_columns(self)
+        pipeline_slicers.rehome_slicer_measures(self)
         approximation_homes.rehome_in(self)
         prior_year.follow_base_measures(self.mapping)
         measure_groups = self._group_by_table()
 
         # Phase 1: Process all tables and collect specs
         self.all_specs = {}
-        self._process_fact_tables(measure_groups)
-        self._promote_measure_driven_facts(measure_groups)
-        self._process_scan_only_tables(measure_groups)
+        pipeline_tables.process_fact_tables(self, measure_groups)
+        pipeline_tables.promote_measure_driven_facts(self, measure_groups)
+        pipeline_tables.process_scan_only_tables(self, measure_groups)
 
         # Phase 2: Cross-table artifact cascade
         self._cross_table_artifact_cascade(self.all_specs)
         reclassify_secondary_allocations(
             self.all_specs, self.mapping, MetricViewPipeline._ARTIFACT_SKIP_KEYWORDS
         )
-        self._resolve_generated_table_names()
+        pipeline_tables.resolve_generated_table_names(self)
         # The physical-name pass can write a Power Query's inner name; the view has its own.
         for table_key, spec in self.all_specs.items():
             self._rename_fact_references(table_key, spec)
@@ -358,7 +326,7 @@ class MetricViewPipeline:
         )
         if unwritten:
             self._limitations["measures_not_written"] = unwritten
-        self._record_slicer_report()
+        pipeline_slicers.record_slicer_report(self)
         # Every measure in no view gets its reason (unplaced_measures.py).
         self.unplaced = collect_unplaced(
             measure_groups,
@@ -383,166 +351,6 @@ class MetricViewPipeline:
                 spec.comment = comment_override
             else:
                 rebuild_comment(spec)
-
-    def _allocate_by_columns(self) -> None:
-        """Phase 0: home each measure on the fact whose columns its DAX references."""
-        # ── Phase 0: column-based allocation (KASAL_FIXES M6/M7/M10) ──────
-        # Home each measure on the fact whose COLUMNS its DAX references, before
-        # grouping — so the existing routing places rescued/re-homed measures on
-        # the right fact and keeps broken/cross-fact ones out of every fact.
-        # Conservative: a correctly-homed measure is left untouched. Default on;
-        # set allocate_by_columns=False for the exact prior behaviour.
-        if self.config.get("allocate_by_columns", True):
-            from .measure_allocator import reallocate_by_columns
-
-            self._allocation_report = reallocate_by_columns(
-                self.mapping,
-                self.mquery_tables,
-                config=self.config,
-                source_columns=self.source_columns,
-            )
-            _r = self._allocation_report
-            if any(_r.get(k) for k in ("rescued", "rehomed", "broken", "cross_fact")):
-                self._limitations["measure_allocation"] = _r
-                logger.info(
-                    "[MetricViewPipeline] column-based allocation: "
-                    "%d rescued, %d re-homed, %d broken, %d cross-fact",
-                    len(_r.get("rescued", [])),
-                    len(_r.get("rehomed", [])),
-                    len(_r.get("broken", [])),
-                    len(_r.get("cross_fact", [])),
-                )
-        else:
-            self._allocation_report = None
-
-    def _process_fact_tables(self, measure_groups: dict[str, list[dict]]) -> None:
-        """Phase 1: specs for SQL fact tables and mapping-only tables."""
-        for table_key, table_info in self.mquery_tables.items():
-            if not table_info.is_fact:
-                # Non-fact / raw-M tables: record a classified skip (not a silent
-                # drop) so the report can emit the original M-query with a reason.
-                self.stats[table_key] = _skip_stat(table_info)
-                continue
-
-            if not table_info.source_table:
-                self.stats[table_key] = _skip_stat(table_info)
-                continue
-
-            dax_measures = measure_groups.get(table_key, [])
-            spec = self._process_table(table_key, table_info, dax_measures)
-            self.all_specs[table_key] = spec
-
-        # Handle mapping-only tables (measures in PBI mapping but no MQuery SQL)
-        mapping_only_cfg = self.config.get("mapping_only_tables", {})
-        for table_key, tbl_cfg in mapping_only_cfg.items():
-            dax_measures = measure_groups.get(table_key, [])
-            if not dax_measures:
-                continue
-            stub_info = TableInfo(
-                table_name=table_key,
-                source_table=tbl_cfg["source_table"],
-                aggregate_columns=tbl_cfg.get("aggregate_columns", []),
-                group_by_columns=tbl_cfg.get("dimensions", []),
-                calculated_columns=[],
-                is_fact=True,
-                full_sql="",
-            )
-            spec = self._process_table(table_key, stub_info, dax_measures)
-            self.all_specs[table_key] = spec
-
-    def _promote_measure_driven_facts(
-        self, measure_groups: dict[str, list[dict]]
-    ) -> None:
-        """Phase 1b: promote plain-source tables that carry allocated measures."""
-        # Phase 1b: Measure-driven facts ──────────────────────────────────────
-        # A table can parse WITH a source_table yet NOT be detected as a fact
-        # because its M-Query resolved to a plain table read (no aggregate SQL /
-        # GROUP BY) — typical of "click-together" Power Query sources. If such a
-        # table has DAX measures allocated to it, the aggregation lives in the
-        # MEASURES, not the source query, so it IS a fact. Promote it here.
-        #
-        # STRICTLY ADDITIVE + ISOLATED:
-        #   - only touches tables NOT already in all_specs (Phase 1 SQL facts and
-        #     mapping-only facts are never re-processed),
-        #   - only tables the parser gave a real source_table (nothing invented),
-        #   - only tables that actually have measures allocated,
-        #   - gated by allow_measure_driven_facts (default on; set False to get
-        #     the exact prior behaviour).
-        # The only tables it can affect are ones that produce ZERO output today.
-        if self.config.get("allow_measure_driven_facts", True):
-            promoted = 0
-            for table_key, table_info in self.mquery_tables.items():
-                if table_key in self.all_specs:
-                    continue  # Phase 1 / mapping-only owns it
-                if table_info.is_fact:
-                    continue  # real SQL fact — not ours
-                if not table_info.source_table:
-                    continue  # no source to point a view at
-                dax_measures = measure_groups.get(table_key, [])
-                if not dax_measures:
-                    continue  # no measures → correctly skipped
-                forced_info = replace(table_info, is_fact=True)
-                spec = self._process_table(table_key, forced_info, dax_measures)
-                self.all_specs[table_key] = spec
-                promoted += 1
-            if promoted:
-                logger.info(
-                    "[MetricViewPipeline] Promoted %d measure-driven fact table(s) "
-                    "(plain source + allocated DAX measures, no aggregate SQL)",
-                    promoted,
-                )
-
-    def _process_scan_only_tables(self, measure_groups: dict[str, list[dict]]) -> None:
-        """Specs for PBI scan tables that have measures but no MQuery entry."""
-        # Handle scan-data-only tables (in PBI scan + have DAX measures, but no MQuery/mapping entry)
-        if self.scan_data:
-            for table_key, scan_info in self.scan_data.items():
-                if table_key in self.all_specs:
-                    continue  # already processed
-                dax_measures = measure_groups.get(table_key, [])
-                if not dax_measures:
-                    continue  # no measures -> skip
-                agg_cols, grp_cols = self._extract_columns_from_scan(scan_info)
-                source_table = self._extract_source_table_from_scan(scan_info)
-                if not source_table:
-                    source_table = f"scan_only.{table_key}"
-                stub_info = TableInfo(
-                    table_name=table_key,
-                    source_table=source_table,
-                    aggregate_columns=agg_cols,
-                    group_by_columns=grp_cols,
-                    calculated_columns=[],
-                    is_fact=True,
-                    full_sql="",
-                )
-                spec = self._process_table(table_key, stub_info, dax_measures)
-                self.all_specs[table_key] = spec
-
-    def _resolve_generated_table_names(self) -> None:
-        """Phase 2b-fix: resolve physical table/column names from the Power Query M."""
-        # Phase 2b-fix: resolve physical table/column names from the Power Query M
-        # (KASAL_FIXES Gaps 1-3). Fail-open — unresolved identifiers are left as-is.
-        if not self._mquery_expressions:
-            return
-        from .physical_name_resolver import resolve_physical_names
-
-        _res = resolve_physical_names(
-            self.all_specs, self.mquery_tables, self._mquery_expressions
-        )
-        if not _res.get("generated_tables"):
-            return
-        self._limitations["generated_tables"] = _res["generated_tables"]
-        _gen_sql = generated_view_sql(
-            _res["generated_tables"], self._mquery_expressions
-        )
-        if _gen_sql:
-            self._limitations["generated_view_sql"] = _gen_sql
-            logger.info(
-                "[MetricViewPipeline] emitted CREATE VIEW SQL for %d generated "
-                "table(s): %s",
-                len(_gen_sql),
-                ", ".join(sorted(_gen_sql)),
-            )
 
     def _collect_stats(self) -> None:
         """Phase 3: emit each spec once to collect its per-table statistics."""
@@ -597,46 +405,6 @@ class MetricViewPipeline:
 
     # ── _process_table() — delegates to table_processor module ────────
 
-    def _slicer_plan(
-        self, table_key: str, dax_measures: list[dict]
-    ) -> ViewSlicerPlan | None:
-        """The selection plan of one view (option ``selection_measures``); None when it is off.
-        With no relationships, no selector can be told from a column: only the tests of the
-        query's filters are planned."""
-        if not slicer_parameters_enabled(self.config):
-            return None
-        # A selector filters this view only through relationships that reach its fact.
-        connected = connected_tables(
-            self._model_relationships + self._inactive_rels, reaching={table_key}
-        )
-        llm = bool((self.llm_config or {}).get("use_llm_fallback"))
-        mode = (self.llm_config or {}).get("translation_mode", "llm_first")
-        taken = {
-            to_snake_case(str(row["measure_name"]))
-            for row in self.mapping
-            if row.get("measure_name")
-        }
-        scope = SlicerScope(
-            connected=connected,
-            taken_names=taken,
-            llm_enabled=llm,
-            trivial_only=llm and mode == "llm_first",
-            fact_keys=self._view_tables(),
-            **approximation_homes.slicer_kwargs(self, table_key),
-        )
-        return plan_view(table_key, dax_measures, self.mapping, scope)
-
-    def _rehome_slicer_measures(self) -> None:
-        """Config ``slicer_parameters``: a selector measure held by a table with no view moves
-        to the view its DAX reads, before the measures are grouped by view."""
-        if not slicer_parameters_enabled(self.config):
-            return
-        connected = connected_tables(
-            self._model_relationships + self._inactive_rels,
-            reaching=self._view_tables(),
-        )
-        rehome_candidates(self.mapping, self._view_tables(), connected)
-
     def _view_tables(self) -> set[str]:
         """The tables that get a view: facts with a source and mapping-only tables."""
         keys = {
@@ -644,26 +412,10 @@ class MetricViewPipeline:
         }
         return keys | set((self.config.get("mapping_only_tables") or {}).keys())
 
-    def _record_slicer_report(self) -> None:
-        """Outcome of every selector measure of the run, for the run's limitations."""
-        if not slicer_parameters_enabled(self.config):
-            return
-        connected = connected_tables(
-            self._model_relationships + self._inactive_rels,
-            reaching=self._view_tables(),
-        )
-        placed = set(self._slicer.best)
-        for name in unplaced_candidates(self.mapping, connected, placed):
-            self._slicer.record(
-                name, "declined", "no metric view carries the measure's table"
-            )
-        if self._slicer.best:
-            self._limitations["slicer_parameters"] = self._slicer.as_dict()
-
     def _process_table(
         self, table_key: str, table_info: TableInfo, dax_measures: list[dict]
     ) -> MetricViewSpec:
-        plan = self._slicer_plan(table_key, dax_measures)
+        plan = pipeline_slicers.slicer_plan(self, table_key, dax_measures)
         if plan is not None:
             dax_measures = plan.process_rows
         ctx = TableProcessorContext(
@@ -823,23 +575,6 @@ class MetricViewPipeline:
         collect_unassigned(
             measures, self.translator, self.cross_table_measures, self.stats
         )
-
-    # ── Scan-data helpers (scan_columns.py) ───────────────────────────
-
-    @staticmethod
-    def _extract_columns_from_scan(
-        scan_info: ScanTableInfo,
-    ) -> tuple[list[dict], list[str]]:
-        """Extract aggregate and group-by columns from scan data SQL.
-
-        Returns: (aggregate_columns, group_by_columns)
-        """
-        return extract_columns_from_scan(scan_info)
-
-    @staticmethod
-    def _extract_source_table_from_scan(scan_info: ScanTableInfo) -> str:
-        """Extract source table name from scan data SQL's FROM clause."""
-        return extract_source_table_from_scan(scan_info)
 
     # ── SWITCH and DAX-VAR helpers (switch_measure_builder.py, dax_var_chain.py)
 

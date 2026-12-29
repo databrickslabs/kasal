@@ -38,7 +38,7 @@ async def _configure(model_name):
             new_callable=AsyncMock,
             return_value="a-key",
         ),
-        patch("src.services.llm.manager.LLM") as constructor,
+        patch("src.services.llm.llm_builders.LLM") as constructor,
     ):
         await LLMManager.configure_kasal_llm(model_name, "group-1", None)
     return service_cls.return_value.get_model_config, constructor, enabled

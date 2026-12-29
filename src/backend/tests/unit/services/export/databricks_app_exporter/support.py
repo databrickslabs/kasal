@@ -22,6 +22,14 @@ CANONICAL_CODEX_HANDLER = (
     / "databricks_responses_llm.py"
 )
 
+# Modules the codex handler imports from its own directory (relative imports,
+# so each copy resolves its sibling). The template ships a copy of each next to
+# its copy of the handler.
+CODEX_HANDLER_SIBLINGS = (
+    "databricks_responses_diagnostics.py",
+    "databricks_responses_input.py",
+)
+
 
 FRONTEND_A2UI_SOURCE_DIR = (
     TEMPLATE_DIR.parents[5] / "frontend" / "src" / "shared" / "a2ui"

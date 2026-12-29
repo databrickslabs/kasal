@@ -225,7 +225,7 @@ class TestDetectIntent:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -244,7 +244,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_agent", "confidence": 0.85}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -260,7 +260,7 @@ class TestDetectIntent:
         llm_content = ""
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -278,7 +278,7 @@ class TestDetectIntent:
         llm_content = "   \n  "
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -295,7 +295,7 @@ class TestDetectIntent:
         llm_content = None
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -312,7 +312,7 @@ class TestDetectIntent:
         svc.template_service.get_template_content = AsyncMock(return_value="prompt")
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             side_effect=RuntimeError("API down"),
         ):
@@ -330,7 +330,7 @@ class TestDetectIntent:
         svc.template_service.get_template_content = AsyncMock(return_value="prompt")
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             side_effect=RuntimeError("API down"),
         ):
@@ -348,7 +348,7 @@ class TestDetectIntent:
         llm_content = ""
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -366,7 +366,7 @@ class TestDetectIntent:
         llm_content = '{"confidence": 0.7, "extracted_info": {}}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -383,7 +383,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_task", "extracted_info": {}}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -400,7 +400,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_task", "confidence": 1.5}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -416,7 +416,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_task", "confidence": -0.5}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -432,7 +432,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_task", "confidence": "not_a_number"}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -449,7 +449,7 @@ class TestDetectIntent:
         llm_content = '{"intent": "generate_task", "confidence": 0.9}'
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -467,7 +467,7 @@ class TestDetectIntent:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -488,7 +488,7 @@ class TestDetectIntent:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -510,7 +510,7 @@ class TestDetectIntent:
         )
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ):
@@ -530,11 +530,11 @@ class TestDetectIntent:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 return_value=llm_content,
             ),
-            patch("src.services.chat.dispatcher._HAS_MLFLOW", False),
+            patch("src.services.chat.intent_model_calls._HAS_MLFLOW", False),
         ):
             result = await svc.detect_intent("find data", "m")
 
@@ -562,12 +562,12 @@ class TestDetectIntent:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 return_value=llm_content,
             ),
-            patch("src.services.chat.dispatcher._HAS_MLFLOW", True),
-            patch("src.services.chat.dispatcher._mlflow", mock_mlflow),
+            patch("src.services.chat.intent_model_calls._HAS_MLFLOW", True),
+            patch("src.services.chat.intent_model_calls._mlflow", mock_mlflow),
         ):
             result = await svc.detect_intent("find data", "m")
 
@@ -587,12 +587,12 @@ class TestDetectIntent:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 return_value=llm_content,
             ),
-            patch("src.services.chat.dispatcher._HAS_MLFLOW", True),
-            patch("src.services.chat.dispatcher._mlflow", mock_mlflow),
+            patch("src.services.chat.intent_model_calls._HAS_MLFLOW", True),
+            patch("src.services.chat.intent_model_calls._mlflow", mock_mlflow),
         ):
             result = await svc.detect_intent("find data", "m")
 

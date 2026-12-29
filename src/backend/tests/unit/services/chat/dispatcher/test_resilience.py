@@ -18,7 +18,7 @@ class TestCallLlmWithRetry:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("timeout error occurred"),
             ),
@@ -40,7 +40,7 @@ class TestCallLlmWithRetry:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("invalid api key"),
             ),
@@ -62,7 +62,7 @@ class TestCallLlmWithRetry:
 
         with (
             patch(
-                "src.services.chat.dispatcher.LLMManager.completion",
+                "src.services.chat.intent_model_calls.LLMManager.completion",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("connection reset"),
             ),
@@ -148,7 +148,7 @@ class TestCircuitBreaker:
             }
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
         ) as mock_completion:
             result = await svc.detect_intent("hello", "cb-model")
@@ -179,7 +179,7 @@ class TestCircuitBreaker:
             '"extracted_info": {}, "suggested_prompt": "hello"}'
         )
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value=llm_content,
         ) as mock_completion:
@@ -203,7 +203,7 @@ class TestCircuitBreaker:
         )
         # First candidate raises a non-retryable error, second returns valid JSON.
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             side_effect=[RuntimeError("boom"), good],
         ) as mock_completion:
@@ -264,7 +264,7 @@ class TestIntentCacheHit:
         await intent_cache.set(group_id, cache_key, cached_result)
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
         ) as mock_completion:
             result = await svc.detect_intent(message, model)
@@ -339,7 +339,7 @@ class TestDetectIntentLoggedModelAttribution:
         svc._log_llm_interaction = AsyncMock()
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             # what completion(with_served_model=True) really returns
             return_value=(
@@ -365,7 +365,7 @@ class TestDetectIntentLoggedModelAttribution:
         svc._log_llm_interaction = AsyncMock()
 
         with patch(
-            "src.services.chat.dispatcher.LLMManager.completion",
+            "src.services.chat.intent_model_calls.LLMManager.completion",
             new_callable=AsyncMock,
             return_value='{"intent": "generate_crew", "confidence": 0.9}',
         ):

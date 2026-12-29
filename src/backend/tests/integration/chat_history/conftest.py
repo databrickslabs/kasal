@@ -3,7 +3,8 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from src.main import LocalDevAuthMiddleware, app
+from src.core.local_dev_auth import LocalDevAuthMiddleware
+from src.main import app
 
 
 @pytest.fixture

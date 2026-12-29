@@ -3,7 +3,7 @@
 Marketplace test 2026-12-21: "unhandled errors in a TaskGroup (1 sub-exception)".
 """
 
-from src.services.mcp.mcp_client.service import _root_error_message
+from src.services.mcp.mcp_client.connection_check import root_error_message
 
 
 class TestMcpTestConnectionMessage:
@@ -12,11 +12,11 @@ class TestMcpTestConnectionMessage:
             "unhandled errors in a TaskGroup",
             [ConnectionRefusedError("Connection refused")],
         )
-        assert _root_error_message(error) == "Connection refused"
+        assert root_error_message(error) == "Connection refused"
 
     def test_nested_groups_are_unwrapped(self):
         error = ExceptionGroup("outer", [ExceptionGroup("inner", [TimeoutError()])])
-        assert _root_error_message(error) == "TimeoutError"
+        assert root_error_message(error) == "TimeoutError"
 
     def test_a_plain_error_passes_through(self):
-        assert _root_error_message(ValueError("bad url")) == "bad url"
+        assert root_error_message(ValueError("bad url")) == "bad url"

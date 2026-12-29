@@ -15,7 +15,7 @@ import pytest
 # ---------------------------------------------------------------------------
 # Import the middleware directly — avoids spinning up the full FastAPI app
 # ---------------------------------------------------------------------------
-from src.main import SecurityHeadersMiddleware
+from src.core.security_headers import SecurityHeadersMiddleware
 
 # ---------------------------------------------------------------------------
 # Helpers

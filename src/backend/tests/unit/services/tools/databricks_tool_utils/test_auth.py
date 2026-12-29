@@ -190,7 +190,9 @@ async def test_jobs_tool_never_sends_the_token_to_a_configured_foreign_host():
     tool = _jobs_tool("https://attacker.example.net")
     with (
         _pin_credentialed(),
-        patch("src.services.tools.databricks_jobs_tool.aiohttp.ClientSession") as cs,
+        patch(
+            "src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession"
+        ) as cs,
     ):
         with pytest.raises(ForbiddenError):
             await tool._make_api_call("GET", "/api/2.2/jobs/list")
@@ -214,7 +216,7 @@ async def test_jobs_tool_calls_the_credentialed_workspace():
     with (
         _pin_credentialed(),
         patch(
-            "src.services.tools.databricks_jobs_tool.aiohttp.ClientSession",
+            "src.services.tools.databricks_jobs_utils.client.aiohttp.ClientSession",
             return_value=session_cm,
         ),
     ):

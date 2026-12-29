@@ -1,4 +1,4 @@
-"""Conversation identity shared by native and event-exported MLflow traces."""
+"""Conversation and run identity shared by native and event-exported MLflow traces."""
 
 import logging
 from typing import Any, Mapping, Optional
@@ -37,3 +37,34 @@ def tag_session(
         logger.warning(
             "Could not associate the MLflow trace with its session", exc_info=True
         )
+
+
+def trace_run_name(
+    config: Mapping[str, object],
+    inputs: Optional[Mapping[str, object]] = None,
+    execution_id: Optional[str] = None,
+) -> str:
+    """Resolve a human-meaningful run name for the MLflow root span.
+
+    Mirrors the ``execution_name`` precedence in crew_preparation.py so the
+    trace root span matches the run name shown elsewhere, and falls back to the
+    execution id so the span is never an opaque ``"Unnamed"`` when any
+    identifier is available. ``run_name`` is frequently nested under
+    ``inputs`` rather than at the top level, which is why the previous
+    ``config.get("run_name")`` alone produced ``crew_kickoff:Unnamed``.
+    """
+    nested = config.get("inputs")
+    config_inputs = nested if isinstance(nested, dict) else {}
+    arg_inputs = inputs if isinstance(inputs, dict) else {}
+    for candidate in (
+        config.get("run_name"),
+        arg_inputs.get("run_name"),
+        config_inputs.get("run_name"),
+        config.get("crew_name"),
+        config.get("name"),
+        config.get("execution_id"),
+        execution_id,
+    ):
+        if candidate and str(candidate).strip():
+            return str(candidate).strip()
+    return "Unnamed"

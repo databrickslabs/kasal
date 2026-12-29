@@ -9,8 +9,8 @@ current task) is correct. That drift is why a flow run reconciled against a stal
 Power BI dataset and skipped reconciliation even though the crew's task config
 was right.
 
-These helpers live here (rather than in ``flow_processors``) as one cohesive
-seam; ``flow_processors`` re-exports them so existing import paths stay stable.
+These helpers live here as one cohesive seam; the flow processors call them
+when building each task (``flow_processing.task_build``).
 """
 
 from typing import Optional, Protocol

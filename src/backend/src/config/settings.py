@@ -209,8 +209,8 @@ class Settings(BaseSettings):
 
     # Local development fallback user: the identity a request WITHOUT an
     # identity header runs as, when LOCAL_DEV_AUTH=true (run.sh sets it; see
-    # main._local_dev_auth_enabled). Ignored in Databricks Apps and with
-    # ENVIRONMENT=production, where the platform proxy provides
+    # core/local_dev_auth.local_dev_auth_enabled). Ignored in Databricks Apps and
+    # with ENVIRONMENT=production, where the platform proxy provides
     # X-Forwarded-Email. The dev frontend always sends its own header
     # (VITE_DEV_USER_EMAIL), which wins over this.
     LOCAL_DEV_USER_EMAIL: ClassVar[str] = "dev@localhost"
