@@ -344,7 +344,6 @@
   "src/services/export/templates/databricks_app/scripts/discover_tools.py::BLE001": 11,
   "src/services/export/templates/databricks_app/scripts/grant_lakebase_permissions.py::BLE001": 3,
   "src/services/export/templates/databricks_app/scripts/preflight.py::BLE001": 2,
-  "src/services/export/templates/databricks_app/scripts/quickstart.py::BLE001": 13,
   "src/services/export/templates/databricks_app/scripts/start_app.py::BLE001": 2,
   "src/services/export/yaml_generator.py::G004": 7,
   "src/services/flow_builder/backend_flow.py::BLE001": 12,

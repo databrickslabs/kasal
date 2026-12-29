@@ -7,8 +7,6 @@
   "src/backend/src/services/execution/engine_service.py::KasalEngineService.run_execution": 222,
   "src/backend/src/services/execution/harnesses/crewai/llm.py::build_kasal_backed_llm": 202,
   "src/backend/src/services/export/databricks_app_exporter.py::DatabricksAppExporter.export": 242,
-  "src/backend/src/services/export/templates/databricks_app/scripts/quickstart.py::_replace_lakebase_resource": 222,
-  "src/backend/src/services/export/templates/databricks_app/scripts/quickstart.py::main": 329,
   "src/backend/src/services/flow_builder/backend_flow.py::BackendFlow.kickoff": 294,
   "src/backend/src/services/flow_builder/backend_flow.py::BackendFlow.kickoff_async": 303,
   "src/backend/src/services/flow_builder/flow_runner_service.py::FlowRunnerService._run_dynamic_flow": 303,

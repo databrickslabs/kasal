@@ -51,7 +51,7 @@ Structure (faithful to the Databricks template):
 - **agent_server/agent.py** — builds the crew from `config/*.yaml` and exposes `@invoke`/`@stream`
 - **agent_server/start_server.py**, **utils.py**, **evaluate_agent.py**
 - **config/agents.yaml**, **config/tasks.yaml** — your crew's agents and tasks
-- **scripts/** — `quickstart`, `preflight`, `start_app`, `discover_tools`, …
+- **scripts/** — `quickstart` (one module per setup step in `scripts/quickstart_steps/`), `preflight`, `start_app`, `discover_tools`, …
 - **.claude/skills/** — guidance skills (run-locally, add-tools, deploy, …)
 - **.github/workflows/deploy.yml**, **README.md**, **AGENTS.md**, **.env.example**
 

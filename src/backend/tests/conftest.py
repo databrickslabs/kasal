@@ -355,11 +355,13 @@ def cleanup_after_test():
     finally:
         for lg, handlers in saved.items():
             lg.handlers[:] = handlers
-        # The run-subprocess role: child entry points driven in-process mark
-        # it (core.process_role), which must not flip later tests' branches.
+        # Child entry points driven in-process set the run-subprocess role and prime
+        # the run credential; neither may leak (a primed one answers group-less auth).
         from src.core import process_role
+        from src.utils import run_credential
 
         process_role.reset()
+        run_credential.reset_run_credential()
         # The resolved-template cache is module-global; without clearing it a
         # template one test resolved bleeds into the next test's expectations.
         # (Sync fixture → clear the dict directly; no event loop is running.)

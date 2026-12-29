@@ -7,12 +7,18 @@ that execute app code — rather than string-matching the rendered text — rend
 the bundle to a temp dir and import from there.
 """
 
+import importlib
+import importlib.util
 import sys
+import types
 
 import pytest
 import pytest_asyncio
 
-from src.services.export.databricks_app_exporter import DatabricksAppExporter
+from src.services.export.databricks_app_exporter import (
+    TEMPLATE_DIR,
+    DatabricksAppExporter,
+)
 
 SAMPLE_CREW = {
     "id": "crew-1",
@@ -116,3 +122,43 @@ def fake_llm():
             return self.reply
 
     return _FakeLLM()
+
+
+def _purge_template_scripts():
+    """Forget the template's ``scripts`` package, so each test imports it afresh."""
+    for name in list(sys.modules):
+        if name == "scripts" or name.startswith("scripts."):
+            del sys.modules[name]
+
+
+def _stand_in_for_ruamel(monkeypatch):
+    """Let ``bundle_yml`` import where ``ruamel.yaml`` is not installed.
+
+    The stand-in cannot round-trip YAML; a test that exercises those functions
+    patches them."""
+    yaml_module = types.ModuleType("ruamel.yaml")
+    yaml_module.YAML = None
+    scalarstring = types.ModuleType("ruamel.yaml.scalarstring")
+    scalarstring.DoubleQuotedScalarString = str
+    package = types.ModuleType("ruamel")
+    package.yaml = yaml_module
+    monkeypatch.setitem(sys.modules, "ruamel", package)
+    monkeypatch.setitem(sys.modules, "ruamel.yaml", yaml_module)
+    monkeypatch.setitem(sys.modules, "ruamel.yaml.scalarstring", scalarstring)
+
+
+@pytest.fixture
+def quickstart(tmp_path, monkeypatch):
+    """Import a module of the exported app's ``scripts`` package, e.g. ``"quickstart"``
+    or ``"quickstart_steps.console"``, from the template.
+
+    quickstart reads and writes ``.env`` and ``databricks.yml`` in the working
+    directory, so each test runs in its own ``tmp_path``. ``ruamel.yaml`` is the
+    exported app's dependency (its ``setup`` group), not Kasal's."""
+    _purge_template_scripts()
+    monkeypatch.syspath_prepend(str(TEMPLATE_DIR))
+    monkeypatch.chdir(tmp_path)
+    if importlib.util.find_spec("ruamel") is None:
+        _stand_in_for_ruamel(monkeypatch)
+    yield lambda name: importlib.import_module(f"scripts.{name}")
+    _purge_template_scripts()
