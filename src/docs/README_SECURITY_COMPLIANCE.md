@@ -683,7 +683,7 @@ Four MEDIUM-severity regex patterns were tightened to reduce false positives on 
 **Document says:**
 > The agent should only have access to resources that the user initiating the request is already authorized to view. Use the "On Behalf Of" (OBO) user authorization offered for Databricks Apps.
 
-**Kasal:** OBO authentication is implemented for all Databricks resource access (Unity Catalog, Vector Search, Genie). Agents operate within the authorisation scope of the user's token, not elevated service principal credentials.
+**Kasal:** OBO authentication is implemented for all Databricks resource access (Unity Catalog, Vector Search, Genie). In a run that a signed-in user starts, agents operate within the authorisation scope of that user's token. Scheduled and triggered runs have no user token and use the app's service principal, so its grants are the limit there; see [which identity a run uses](./SECURITY.md#identity-and-on-behalf-of-obo).
 
 OBO is only as strong as the identity it is keyed to. Inside Databricks Apps, Kasal trusts only the `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Access-Token` headers the platform proxy sets; client-supplied `X-Auth-Request-*` headers are stripped before any handler sees them, and every API route that depends on `get_group_context` fails closed with `401` when no identity is present. For the full rules, see [identity and request authentication](./SECURITY.md#identity-and-request-authentication).
 

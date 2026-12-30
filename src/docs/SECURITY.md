@@ -84,7 +84,21 @@ On the local SQLite database: `sqlite3 src/backend/app.db "UPDATE users SET is_s
 
 ## Identity and on-behalf-of (OBO)
 
-Every action runs as the signed-in user. All Databricks resource access (Unity Catalog, Vector Search, Genie) uses on-behalf-of (OBO) user authorization, so agents operate within the scope of the user's own token rather than elevated service principal credentials. An agent can only read what the user is already authorized to view, and Kasal does not grant tools permissions beyond the specific API calls they wrap. Because Kasal relies on OBO, it does not store long-lived Databricks tokens in `.env` files, and API keys are stored encrypted in the database rather than as plain environment variables.
+Which identity reaches Databricks (Unity Catalog, Vector Search, Genie) depends on how a run starts:
+
+| How the run starts | Identity used |
+| --- | --- |
+| A signed-in user starts it | The user, through on-behalf-of (OBO) authorization with their own token |
+| A schedule | The app's service principal |
+| An event trigger | The app's service principal |
+
+A scheduled or triggered run has no signed-in user and so no user token. It reads what the **app's service principal** is allowed to read, whoever created the schedule or sent the event. The same happens in an interactive run when the workspace refuses the user's token: the request falls through to the service principal.
+
+> [!IMPORTANT] Grant the app's service principal only the data that every member of every teamspace may see. A user who can schedule a crew can reach whatever the service principal can reach.
+
+Without a service principal (local development), those runs use the personal access token stored for the teamspace. When a service principal is configured but its token cannot be obtained, the call fails; it does not fall back to a stored token. The chain is in `src/backend/src/utils/databricks_auth.py`.
+
+Kasal does not grant tools permissions beyond the specific API calls they wrap. It does not store long-lived Databricks tokens in `.env` files, and API keys are stored encrypted in the database rather than as plain environment variables.
 
 See [security compliance](./README_SECURITY_COMPLIANCE.md) (design items D1 to D4) for details.
 
