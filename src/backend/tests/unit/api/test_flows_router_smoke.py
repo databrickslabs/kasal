@@ -82,9 +82,7 @@ async def test_list_get_create_update_delete_paths():
     assert upd.name in ("F", "X")
 
     # delete
-    svc.force_delete_flow_with_executions_with_group_check = AsyncMock(
-        return_value=True
-    )
+    svc.delete_flow_with_group_check = AsyncMock(return_value=True)
     resp = await delete_flow(uuid4(), service=svc, group_context=gc())
     assert resp["status"] == "success"
 

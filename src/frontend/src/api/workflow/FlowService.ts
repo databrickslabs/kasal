@@ -288,8 +288,8 @@ export class FlowService {
   static async deleteFlow(id: string): Promise<boolean> {
     try {
       const formattedId = formatFlowId(id);
-      // Always use force delete to avoid foreign key constraint issues
-      await apiClient.delete(`/flows/${formattedId}?force=true`);
+      // Its runs stay in the run history; `?force=true` would delete them too.
+      await apiClient.delete(`/flows/${formattedId}`);
 
       // Signal UI to refresh the flows list
       window.dispatchEvent(new CustomEvent('refreshFlows'));

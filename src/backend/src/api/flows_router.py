@@ -241,18 +241,18 @@ async def delete_flow(
     service: Annotated[FlowService, Depends(get_flow_service)],
     group_context: GroupContextDep,
     force: Annotated[
-        bool, Query(title="Force delete and remove associated executions")
+        bool, Query(title="Also delete the flow's runs, their traces and logs")
     ] = False,
 ) -> Dict[str, Any]:
     """
-    Delete a flow with group isolation.
+    Delete a flow with group isolation. Its runs stay in the run history.
     Only Editors and Admins can delete flows.
 
     Args:
         flow_id: UUID of the flow to delete
         service: Flow service injected by dependency
         group_context: Group context from headers
-        force: Parameter is kept for backward compatibility but ignored, force delete is always used
+        force: Also delete the flow's runs, with their traces and logs
 
     Returns:
         Success message
@@ -263,12 +263,11 @@ async def delete_flow(
     if not check_role_in_context(group_context, ["admin", "editor"]):
         raise ForbiddenError("Only editors and admins can delete flows")
 
-    logger.info(f"Force deleting flow {flow_id} with its executions")
+    logger.info(f"Deleting flow {flow_id} (with its runs: {force})")
 
     try:
-        # Always use force delete to avoid foreign key constraint issues
-        await service.force_delete_flow_with_executions_with_group_check(
-            flow_id, group_context
+        await service.delete_flow_with_group_check(
+            flow_id, group_context, with_runs=force
         )
 
         # Log success and return response

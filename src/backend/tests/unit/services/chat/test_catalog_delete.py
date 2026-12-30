@@ -50,9 +50,7 @@ def _service(crews=(), flows=()):
     svc.catalog_service.delete_by_group = AsyncMock(return_value=True)
     svc.flow_service = AsyncMock()
     svc.flow_service.get_all_flows_for_group = AsyncMock(return_value=list(flows))
-    svc.flow_service.force_delete_flow_with_executions_with_group_check = AsyncMock(
-        return_value=True
-    )
+    svc.flow_service.delete_flow_with_group_check = AsyncMock(return_value=True)
     svc._maybe_enable_mlflow_tracing = AsyncMock(return_value=False)
     svc._log_llm_interaction = AsyncMock()
     return svc
@@ -68,7 +66,7 @@ async def _send(svc, message, role):
 def _deleted(svc):
     return (
         svc.catalog_service.delete_by_group.await_count
-        + svc.flow_service.force_delete_flow_with_executions_with_group_check.await_count
+        + svc.flow_service.delete_flow_with_group_check.await_count
     )
 
 
@@ -134,9 +132,10 @@ async def test_admin_confirmed_flow_delete_by_id():
 
     result = await _send(svc, f"/delete flow {FLOW_ID} --confirm", "admin")
 
-    deleter = svc.flow_service.force_delete_flow_with_executions_with_group_check
+    deleter = svc.flow_service.delete_flow_with_group_check
     deleter.assert_awaited_once()
     assert deleter.await_args.args[0] == FLOW_ID
+    assert "with_runs" not in deleter.await_args.kwargs
     assert "has been deleted" in result["message"]
 
 

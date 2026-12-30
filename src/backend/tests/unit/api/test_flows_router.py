@@ -386,9 +386,7 @@ class TestDeleteFlow:
     def test_delete_flow_success(self, client, mock_flow_service):
         """Test successful flow deletion."""
         flow_id = uuid.uuid4()
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.return_value = (
-            True
-        )
+        mock_flow_service.delete_flow_with_group_check.return_value = True
 
         response = client.delete(f"/flows/{flow_id}")
 
@@ -396,27 +394,27 @@ class TestDeleteFlow:
         data = response.json()
         assert data["status"] == "success"
         assert "deleted successfully" in data["message"]
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.assert_called_once()
+        delete = mock_flow_service.delete_flow_with_group_check
+        delete.assert_called_once()
+        assert delete.call_args.kwargs == {"with_runs": False}
 
     def test_delete_flow_with_force_parameter(self, client, mock_flow_service):
-        """Test flow deletion with force parameter (for backward compatibility)."""
+        """``force=true`` asks for the runs to go too."""
         flow_id = uuid.uuid4()
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.return_value = (
-            True
-        )
+        mock_flow_service.delete_flow_with_group_check.return_value = True
 
         response = client.delete(f"/flows/{flow_id}?force=true")
 
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "success"
-        # Force parameter is ignored, but endpoint should still work
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.assert_called_once()
+        delete = mock_flow_service.delete_flow_with_group_check
+        assert delete.call_args.kwargs == {"with_runs": True}
 
     def test_delete_flow_not_found(self, client, mock_flow_service):
         """Test deleting non-existent flow."""
         flow_id = uuid.uuid4()
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.side_effect = HTTPException(
+        mock_flow_service.delete_flow_with_group_check.side_effect = HTTPException(
             status_code=404, detail="Flow not found"
         )
 
@@ -434,7 +432,7 @@ class TestDeleteFlow:
     def test_delete_flow_service_error(self, client, mock_flow_service):
         """Test deleting flow with service error."""
         flow_id = uuid.uuid4()
-        mock_flow_service.force_delete_flow_with_executions_with_group_check.side_effect = Exception(
+        mock_flow_service.delete_flow_with_group_check.side_effect = Exception(
             "Deletion error"
         )
 

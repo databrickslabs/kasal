@@ -196,22 +196,6 @@ async def test_delete_flow_no_executions_succeeds(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_force_delete_flow_not_found_raises_404():
-    svc = Svc(FakeSession(execution_count=0))
-    with pytest.raises(NotFoundError) as exc:
-        await svc.force_delete_flow_with_executions(uuid.uuid4())
-    assert exc.value.status_code == 404
-
-
-@pytest.mark.asyncio
-async def test_force_delete_flow_commits_transaction():
-    svc = Svc(FakeSession(execution_count=2))
-    flow_id = uuid.uuid4()
-    ok = await svc.force_delete_flow_with_executions(flow_id)
-    assert ok is True
-
-
-@pytest.mark.asyncio
 async def test_validate_flow_data_success():
     svc = Svc(FakeSession())
     flow_in = SimpleNamespace(

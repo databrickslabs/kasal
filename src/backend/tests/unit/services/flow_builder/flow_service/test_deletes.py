@@ -1,4 +1,4 @@
-"""FlowService deletes: group-wide deletes, force deletes with executions, and plain deletes."""
+"""FlowService deletes: group-wide deletes, deletes with a group check, and plain deletes."""
 
 import uuid
 from types import SimpleNamespace
@@ -44,7 +44,7 @@ async def test_delete_all_flows_for_group_success():
     session.execute = AsyncMock(return_value=mock_result)
 
     with patch.object(
-        svc, "force_delete_flow_with_executions", new_callable=AsyncMock
+        svc, "delete_flow_with_group_check", new_callable=AsyncMock
     ) as mock_delete:
         mock_delete.return_value = True
         ctx = make_group_context(group_ids=["g1"])
@@ -65,7 +65,7 @@ async def test_delete_all_flows_for_group_error_swallowed():
     session.execute = AsyncMock(return_value=mock_result)
 
     with patch.object(
-        svc, "force_delete_flow_with_executions", new_callable=AsyncMock
+        svc, "delete_flow_with_group_check", new_callable=AsyncMock
     ) as mock_delete:
         mock_delete.side_effect = RuntimeError("delete failed")
         ctx = make_group_context(group_ids=["g1"])
@@ -74,85 +74,7 @@ async def test_delete_all_flows_for_group_error_swallowed():
 
 
 @pytest.mark.asyncio
-async def test_force_delete_flow_not_found():
-    session = make_session()
-    svc = FlowService(session=session)
-
-    mock_result = MagicMock()
-    mock_result.first.return_value = None
-    session.execute = AsyncMock(return_value=mock_result)
-
-    flow_id = uuid.uuid4()
-    with pytest.raises(NotFoundError):
-        await svc.force_delete_flow_with_executions(flow_id)
-
-
-@pytest.mark.asyncio
-async def test_force_delete_flow_with_executions_success():
-    session = make_session()
-    svc = FlowService(session=session)
-    flow_id = uuid.uuid4()
-
-    # Content-aware mock: robust to the number of child-table deletes performed
-    # before the executionhistory delete.
-    rows = [(1, "job-1"), (2, "job-2")]
-
-    def _execute(query, params=None):
-        sql = str(query)
-        r = MagicMock()
-        r.rowcount = 0
-        if "FROM flows" in sql and "SELECT" in sql:
-            r.first.return_value = (str(flow_id),)
-        elif "FROM executionhistory" in sql and "SELECT" in sql:
-            r.fetchall.return_value = rows
-        return r
-
-    session.execute = AsyncMock(side_effect=_execute)
-
-    result = await svc.force_delete_flow_with_executions(flow_id)
-    assert result is True
-
-
-@pytest.mark.asyncio
-async def test_force_delete_flow_no_executions():
-    session = make_session()
-    svc = FlowService(session=session)
-    flow_id = uuid.uuid4()
-
-    # Content-aware, like the sibling test above: a fixed side_effect LIST breaks
-    # the moment the service adds a query (child-table deletes, publication
-    # withdrawal), and it fails as a bare StopIteration wrapped in KasalError —
-    # which reads like a product bug rather than an out-of-date mock.
-    def _execute(query, params=None):
-        sql = str(query)
-        r = MagicMock()
-        r.rowcount = 0
-        if "FROM flows" in sql and "SELECT" in sql:
-            r.first.return_value = (str(flow_id),)
-        elif "FROM executionhistory" in sql and "SELECT" in sql:
-            r.fetchall.return_value = []  # No executions
-        return r
-
-    session.execute = AsyncMock(side_effect=_execute)
-
-    result = await svc.force_delete_flow_with_executions(flow_id)
-    assert result is True
-
-
-@pytest.mark.asyncio
-async def test_force_delete_flow_generic_error():
-    session = make_session()
-    svc = FlowService(session=session)
-    flow_id = uuid.uuid4()
-
-    session.execute = AsyncMock(side_effect=RuntimeError("DB crash"))
-
-    with pytest.raises(KasalError):
-        await svc.force_delete_flow_with_executions(flow_id)
-
-
-@pytest.mark.asyncio
-async def test_force_delete_with_group_check_not_found():
+async def test_delete_with_group_check_not_found():
     session = make_session()
     svc = FlowService(session=session)
 
@@ -162,13 +84,11 @@ async def test_force_delete_with_group_check_not_found():
 
     flow_id = uuid.uuid4()
     with pytest.raises(NotFoundError):
-        await svc.force_delete_flow_with_executions_with_group_check(
-            flow_id, make_group_context()
-        )
+        await svc.delete_flow_with_group_check(flow_id, make_group_context())
 
 
 @pytest.mark.asyncio
-async def test_force_delete_with_group_check_forbidden():
+async def test_delete_with_group_check_forbidden():
     session = make_session()
     svc = FlowService(session=session)
     flow_id = uuid.uuid4()
@@ -179,11 +99,11 @@ async def test_force_delete_with_group_check_forbidden():
 
     group_ctx = make_group_context(group_ids=["my-group"])
     with pytest.raises(ForbiddenError):
-        await svc.force_delete_flow_with_executions_with_group_check(flow_id, group_ctx)
+        await svc.delete_flow_with_group_check(flow_id, group_ctx)
 
 
 @pytest.mark.asyncio
-async def test_force_delete_with_group_check_success():
+async def test_delete_with_group_check_success():
     session = make_session()
     svc = FlowService(session=session)
     flow_id = uuid.uuid4()
@@ -205,14 +125,12 @@ async def test_force_delete_with_group_check_success():
     session.execute = AsyncMock(side_effect=_execute)
 
     group_ctx = make_group_context(group_ids=["g1"])
-    result = await svc.force_delete_flow_with_executions_with_group_check(
-        flow_id, group_ctx
-    )
+    result = await svc.delete_flow_with_group_check(flow_id, group_ctx, with_runs=True)
     assert result is True
 
 
 @pytest.mark.asyncio
-async def test_force_delete_with_group_check_generic_error():
+async def test_delete_with_group_check_generic_error():
     session = make_session()
     svc = FlowService(session=session)
     flow_id = uuid.uuid4()
@@ -220,9 +138,7 @@ async def test_force_delete_with_group_check_generic_error():
     session.execute = AsyncMock(side_effect=RuntimeError("crash"))
 
     with pytest.raises(KasalError):
-        await svc.force_delete_flow_with_executions_with_group_check(
-            flow_id, make_group_context()
-        )
+        await svc.delete_flow_with_group_check(flow_id, make_group_context())
 
 
 @pytest.mark.asyncio
