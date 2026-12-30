@@ -100,7 +100,7 @@ A separate `Genie Space Generator` tool (and the `UCMV Genie Space Config Genera
 
 ## Knowledge Search
 
-`DatabricksKnowledgeSearchTool` performs semantic (vector) search over documents you have uploaded to Kasal, providing Retrieval-Augmented Generation (RAG) for your agents. The uploaded documents are chunked, embedded and stored in Kasal's own database: a pgvector table in Lakebase when Lakebase is the memory backend, otherwise the app database. Databricks Vector Search is not used. Unlike automatic knowledge sources, this is an explicit tool: the agent decides when to search, which makes behavior predictable and easy to debug.
+`DatabricksKnowledgeSearchTool` performs semantic (vector) search over documents you have uploaded to Kasal, providing Retrieval-Augmented Generation (RAG) for your agents. The uploaded documents are chunked, embedded and stored in Kasal's own database: a pgvector table in Lakebase when Lakebase is the memory backend, otherwise the app database. Databricks Vector Search is not used. You can upload PDF, Word (`.docx`), Excel, CSV, JSON, HTML, Markdown and text files; save an old `.doc` file as `.docx` first. Unlike automatic knowledge sources, this is an explicit tool: the agent decides when to search, which makes behavior predictable and easy to debug.
 
 Input fields:
 
