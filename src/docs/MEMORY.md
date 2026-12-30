@@ -81,6 +81,8 @@ Within a teamspace there is a single scoping rule, and reads and deletes both us
 
 In Chat mode this is the "Teamspace memory" toggle: on, recall spans everything the teamspace has learned; off, it is confined to the current conversation. Non-chat executions always run teamspace-wide.
 
+Deleting every record of a workspace (`DELETE /memory-backend/records`, the delete button in the Memory Browser) is for workspace admins, and for any user in their own personal workspace.
+
 Rows also carry `crew_id`, written as provenance so a trace can say which run produced a memory. **It filters nothing.** `crew_id` is a hash of crew structure and changes whenever that structure does — including with each chat prompt, since the prompt is part of the hash — so any query scoped by it would wall a run off from its own history.
 
 ## The write path

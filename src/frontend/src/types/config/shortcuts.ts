@@ -9,7 +9,6 @@ export type ShortcutAction =
   | 'zoomIn'
   | 'zoomOut'
   | 'fitView'
-  | 'toggleFullscreen'
   | 'generateConnections'
   | 'openSaveCrew'
   | 'executeCrew'

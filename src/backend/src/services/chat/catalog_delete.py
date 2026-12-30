@@ -27,7 +27,7 @@ Kind = Literal["crew", "flow"]
 # What a delete takes with it, said before the user confirms.
 _CONSEQUENCE: Dict[Kind, str] = {
     "crew": " and withdraws its publications",
-    "flow": " and its run history",
+    "flow": " and withdraws its publications. Its past runs are kept",
 }
 
 
@@ -157,9 +157,7 @@ async def delete_from_chat(
     if kind == "crew":
         await crew_service.delete_by_group(item.id, group_context)
     else:
-        await flow_service.force_delete_flow_with_executions_with_group_check(
-            item.id, group_context
-        )
+        await flow_service.delete_flow_with_group_check(item.id, group_context)
     return {
         "type": result_type,
         "message": f"{kind.capitalize()} '{item.name}' has been deleted.",

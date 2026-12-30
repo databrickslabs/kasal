@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Query, Request
 
-from src.core.exceptions import BadRequestError
+from src.core.exceptions import BadRequestError, ForbiddenError
 from src.dependencies.providers import GroupContextDep, require_group_id
 from src.schemas.memory_backend import (
     MemoryGraphForgetResponse,
@@ -18,6 +18,7 @@ from src.schemas.memory_backend import (
 )
 from src.services.memory.storage.graph_browse import forget_fact, graph_snapshot
 from src.utils.databricks_auth import extract_user_token_from_request
+from src.utils.permissions import can_clear_workspace_history
 
 from .dependencies import MemoryBackendServiceDep, logger
 from .record_browsers import (
@@ -218,12 +219,20 @@ async def delete_memory_records(
 ) -> Dict[str, Any]:
     """Delete memory records from the active backend.
 
+    For workspace admins, and anyone in their own personal workspace: the
+    records are shared by the whole workspace and cannot be recovered. The same
+    rule as clearing the run history.
+
     The caller can only delete records for their own group — both the
     Databricks / Lakebase paths enforce ``group_id`` in the filter, and the
     local (LanceDB) path only touches the group's store directory
     ``kasal_default_<group_id>``.
     """
     group_id = require_group_id(group_context)
+    if not can_clear_workspace_history(group_context):
+        raise ForbiddenError("Only workspace admins can delete the workspace's memory")
+    if len(group_context.group_ids or []) != 1:
+        raise BadRequestError("Select a workspace before deleting its memory")
     extract_user_token_from_request(request) if request else None
 
     active = await service.get_active_config(group_id)

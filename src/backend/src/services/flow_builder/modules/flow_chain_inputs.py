@@ -2,8 +2,8 @@
 
 Two channels, both written by the listener before its crew runs:
 
-- The task descriptions get the previous output as context: whole when it is
-  short, a pointer when it is long, because the data is in the tool's config.
+- The task descriptions get the previous outputs as text (``handoff_context``),
+  except a long one the task's own tool already holds.
 - The tools' ``_default_config`` get the JSON payloads of the crews upstream: a
   Pipeline Config Generator answer becomes the UC Metric View Generator's
   ``config_json`` and ``measures_json``; a generator answer with ``yaml`` becomes
@@ -28,16 +28,12 @@ from src.services.flow_builder.modules.handoff_json import (
     extract_first_json_object,
     handoff_config,
     keyed_handoff,
+    keyed_input,
     ucmv_output_payload,
     wants_ucmv_output,
 )
 
 logger = LoggerManager.get_instance().flow
-
-#: Longer previous outputs are not put in the task description. The data already
-#: is in the tool's config, and a large context made the LLM time out (297s)
-#: for no benefit.
-MAX_CONTEXT_CHARS = 2_000
 
 #: The keys that mark a Pipeline Config Generator answer meant for UCMV.
 _UCMV_WRAPPER_KEYS = ("proposed_config", "measures_json", "mquery_json")
@@ -69,28 +65,6 @@ def store_previous_outputs(flow: object, results: Sequence[object]) -> None:
         state[f"previous_output_{i}"] = value
         if i == 0:
             state["previous_output"] = value
-
-
-def previous_output_context(previous_output: Optional[str]) -> str:
-    """The context appended to each task description: the output itself, or a
-    pointer to the tool config holding it when it is long."""
-    if previous_output is None:
-        return ""
-    size = len(previous_output)
-    if size > MAX_CONTEXT_CHARS:
-        context = (
-            f"\n\nContext from previous step: {size:,} chars of data are "
-            f"pre-loaded into your tool's config_json parameter. "
-            f"Call the tool without passing config_json — it already has the data."
-        )
-    else:
-        context = f"\n\nContext from previous step:\n{previous_output}"
-    logger.info(
-        "📤 Context injection: %d chars in task description (original: %d chars)",
-        len(context),
-        size,
-    )
-    return context
 
 
 # ---------------------------------------------------------------------------
@@ -239,6 +213,37 @@ def _is_pipeline_answer(prev_data: JsonObject) -> bool:
     return not isinstance(prev_data.get("proposed_config"), dict) and any(
         key in prev_data for key in PIPELINE_CONFIG_KEYS
     )
+
+
+def _input_for(cfg: JsonObject, prev_data: JsonObject) -> Optional[str]:
+    """The input of a tool with this config that takes ``prev_data``, if any.
+
+    Whether or not it is already filled: a value given by hand stays, and the
+    tool then works from that instead.
+    """
+    if _is_pipeline_answer(prev_data):
+        return "config_json" if "config_json" in cfg else None
+    if "ucmv_output" in cfg and "yaml" in prev_data:
+        return "ucmv_output"
+    return keyed_input(cfg, prev_data)
+
+
+def tool_input_holding(tools: Sequence[object], output: str) -> Optional[str]:
+    """The tool input the data in ``output`` is handed to, or None.
+
+    Only the hand-offs made for a whole payload count. A generic key match fills
+    one small value (a ``space_id``), and the rest of the output is still only in
+    the text.
+    """
+    prev_data = extract_first_json_object(output)
+    if not prev_data:
+        return None
+    for tool in tools:
+        found = tool_default_config(tool)
+        name = _input_for(found[1], prev_data) if found else None
+        if name:
+            return name
+    return None
 
 
 def _inject_output(

@@ -31,7 +31,7 @@ Kasal turns that into a repeatable, visual workflow that already speaks Databric
 ## What makes Kasal different
 
 - **Runs where your data lives.** Agents query Unity Catalog, search your vector indexes, and call your models without data leaving the workspace.
-- **Uses your identity, not a service account.** OAuth and on-behalf-of (OBO) mean every action runs with the calling user's Databricks permissions.
+- **Uses your identity when you run it.** OAuth and on-behalf-of (OBO) mean a run you start uses your own Databricks permissions. Scheduled and triggered runs have no signed-in user, so they use the app's service principal; see [identity](./SECURITY.md#identity-and-on-behalf-of-obo).
 - **Visual, not code-first.** A drag-and-drop designer lets non-engineers assemble and operate agent workflows, with AI assistance to generate agents, tasks, and crews.
 - **Governed by default.** Group-aware multi-tenancy isolates each team's data and workflows, with centralized permissions and full execution history.
 - **Pluggable engine.** CrewAI powers orchestration today, behind an engine abstraction so the execution layer can evolve without rebuilding your workflows.

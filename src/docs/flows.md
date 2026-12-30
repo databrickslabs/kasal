@@ -316,6 +316,13 @@ kicks it off. Several things happen around that:
   crew's kickoff inputs, minus `id`. This is what makes `{topic}` in a task
   description resolve. Without it a crew interpolated nothing and executed its
   template literally.
+- **Earlier output.** A crew's task descriptions end with what the crews before
+  it produced (`modules/handoff_context.py`). After an AND join that is every
+  branch, labelled "(1 of 2)" and so on. The text is whole when it fits the
+  task's model: earlier output may take 60% of its input. When it does not fit,
+  the branches share the room and each shortened one says so, with its full
+  size. An output that the task's own tool already holds is replaced by a
+  pointer to that tool input.
 - **Agents and tools.** Task and agent configs are adapted
   (`task_adapter.py`, `agent_adapter.py`), tools built by the tool factory, and
   duplicate tools between agent and task de-duplicated.

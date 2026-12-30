@@ -405,18 +405,6 @@ class TestFlowService:
             assert "execution records" in str(exc_info.value.detail)
 
     @pytest.mark.asyncio
-    async def test_force_delete_flow_method_exists(self, flow_service):
-        """Test that force delete method exists."""
-        assert hasattr(flow_service, "force_delete_flow_with_executions")
-        assert callable(flow_service.force_delete_flow_with_executions)
-
-    def test_force_delete_flow_error_handling(self, flow_service):
-        """Test that force delete method has proper error handling structure."""
-        # Just verify the method exists and can be called
-        assert hasattr(flow_service, "force_delete_flow_with_executions")
-        # The actual error handling is complex due to async database operations
-
-    @pytest.mark.asyncio
     async def test_delete_all_flows(self, flow_service):
         """Test deleting all flows."""
         with patch(

@@ -25,15 +25,6 @@ class TestPreviousOutputs:
             "previous_output_1": "second",
         }
 
-    def test_short_outputs_go_in_the_description(self):
-        assert chain.previous_output_context("abc").endswith("\nabc")
-        assert chain.previous_output_context(None) == ""
-
-    def test_long_outputs_point_at_the_tool_config(self):
-        context = chain.previous_output_context("x" * (chain.MAX_CONTEXT_CHARS + 1))
-        assert "pre-loaded into your tool's config_json" in context
-        assert "xxx" not in context
-
 
 class TestInjectionSource:
     def test_the_latest_listener_in_state_wins_when_longer(self):
@@ -116,3 +107,33 @@ class TestInjection:
     def test_the_unwrapped_tool_name_is_reported(self):
         found = chain.tool_default_config(_tool({}, wrapped=True))
         assert found is not None and found[0] == "UCMetricViewTool"
+
+
+class TestToolInputHolding:
+    """Which tool input already has an output, so the prompt need not repeat it."""
+
+    GENERATED = json.dumps({"yaml": {"view": "..."}})
+
+    def test_a_pipeline_answer_is_in_config_json(self):
+        answer = json.dumps({"proposed_config": {}, "measures_json": []})
+        tool = _tool({"config_json": ""}, wrapped=True)
+        assert chain.tool_input_holding([tool], answer) == "config_json"
+
+    def test_a_generator_answer_is_in_ucmv_output(self):
+        tool = _tool({"ucmv_output": ""})
+        assert chain.tool_input_holding([tool], self.GENERATED) == "ucmv_output"
+
+    def test_report_references_are_in_their_own_input(self):
+        tool = _tool({"report_references_json": ""})
+        output = json.dumps({"reports": [{"id": "r"}]})
+        assert chain.tool_input_holding([tool], output) == "report_references_json"
+
+    def test_a_generic_key_match_does_not_count(self):
+        # Only space_id is filled; the rest of the output is in no tool.
+        output = json.dumps({"space_id": "s", "findings": "long text"})
+        assert chain.tool_input_holding([_tool({"space_id": ""})], output) is None
+
+    def test_neither_does_a_tool_that_takes_something_else(self):
+        tools = [SimpleNamespace(name="search"), _tool({"warehouse_id": ""})]
+        assert chain.tool_input_holding(tools, self.GENERATED) is None
+        assert chain.tool_input_holding(tools, "a plain report") is None

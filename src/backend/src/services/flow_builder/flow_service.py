@@ -298,7 +298,7 @@ class FlowService:
         self, group_context: Optional[GroupContext]
     ) -> None:
         """
-        Delete all flows for the user's groups.
+        Delete all flows for the user's groups. Their runs are kept.
 
         Args:
             group_context: Group context with group_ids list
@@ -306,11 +306,10 @@ class FlowService:
         if not group_context or not group_context.group_ids:
             return
 
-        # First delete execution history for these flows
         flows = await self.get_all_flows_for_group(group_context)
         for flow in flows:
             try:
-                await self.force_delete_flow_with_executions(flow.id)
+                await self.delete_flow_with_group_check(flow.id, group_context)
             except Exception as e:
                 logger.error(f"Error deleting flow {flow.id}: {e}")
 
@@ -379,57 +378,6 @@ class FlowService:
             logger.error(f"Error updating flow: {str(e)}")
             raise KasalError(detail=f"Error updating flow: {str(e)}") from e
 
-    async def force_delete_flow_with_executions(self, flow_id: uuid.UUID) -> bool:
-        """
-        Force delete a flow by first removing any associated flow executions.
-        This handles the foreign key constraint issue.
-
-        Args:
-            flow_id: UUID of the flow to delete
-
-        Returns:
-            True if deleted, raises HTTPException if not found
-        """
-        try:
-            repository = FlowRepository(self.session)
-
-            if not await repository.exists(flow_id):
-                raise NotFoundError(detail="Flow not found")
-
-            logger.info(f"Starting force deletion of flow {flow_id}")
-
-            execution_ids, job_ids = await repository.find_execution_keys(flow_id)
-
-            # Children first, or the executionhistory delete fails with
-            # "FOREIGN KEY constraint failed".
-            await repository.delete_execution_children(execution_ids, job_ids)
-
-            deleted_count = await repository.delete_executions_of(flow_id)
-            if deleted_count > 0:
-                logger.info(
-                    f"Deleted {deleted_count} flow executions for flow {flow_id}"
-                )
-
-            # Off every external surface before the row goes. This variant is
-            # what `delete_all_flows_for_group` loops through, so the cleanup has
-            # to live here too and not only on the group-checked twin.
-            await self._withdraw_publication(flow_id)
-
-            await repository.delete_row(flow_id)
-
-            logger.info(f"Successfully deleted flow {flow_id} with all its executions")
-            return True
-
-        except KasalError:
-            await self.session.rollback()
-            raise
-        except Exception as e:
-            await self.session.rollback()
-            logger.error(f"Error force deleting flow with executions: {str(e)}")
-            raise KasalError(
-                detail=f"Error force deleting flow with executions: {str(e)}"
-            ) from e
-
     async def _withdraw_publication(
         self, flow_id: uuid.UUID, group_context: Optional[GroupContext] = None
     ) -> None:
@@ -452,17 +400,23 @@ class FlowService:
         except Exception as exc:  # noqa: BLE001
             logger.warning(f"Could not unpublish deleted flow {flow_id}: {exc}")
 
-    async def force_delete_flow_with_executions_with_group_check(
-        self, flow_id: uuid.UUID, group_context: Optional[GroupContext]
+    async def delete_flow_with_group_check(
+        self,
+        flow_id: uuid.UUID,
+        group_context: Optional[GroupContext],
+        with_runs: bool = False,
     ) -> bool:
         """
-        Force delete a flow with group authorization check.
-        First verifies the user has access to the flow, then removes associated
-        flow executions before deleting the flow itself.
+        Delete a flow of the caller's workspace.
+
+        Its runs stay in the run history, as a deleted crew's runs do: they
+        record what was done, and nothing in the database ties them to the flow
+        (the foreign key was dropped so that an unsaved flow could run).
 
         Args:
             flow_id: UUID of the flow to delete
             group_context: Group context with group_ids list
+            with_runs: Also delete the flow's runs, their traces and their logs
 
         Returns:
             True if deleted
@@ -482,16 +436,13 @@ class FlowService:
                 if flow_group_id not in group_context.group_ids:
                     raise ForbiddenError(detail="Access denied to this flow")
 
-            logger.info(f"Starting force deletion of flow {flow_id} with group check")
-
-            execution_ids, job_ids = await repository.find_execution_keys(flow_id)
-            if job_ids:
-                logger.info(f"Found {len(job_ids)} flow executions to delete")
-
-            # Children first, or the executionhistory delete fails with
-            # "FOREIGN KEY constraint failed".
-            await repository.delete_execution_children(execution_ids, job_ids)
-            await repository.delete_executions_of(flow_id)
+            if with_runs:
+                execution_ids, job_ids = await repository.find_execution_keys(flow_id)
+                # Children first, or the executionhistory delete fails with
+                # "FOREIGN KEY constraint failed".
+                await repository.delete_execution_children(execution_ids, job_ids)
+                deleted = await repository.delete_executions_of(flow_id)
+                logger.info(f"Deleted {deleted} run(s) of flow {flow_id}")
 
             # Take it off every external surface before the row goes. A
             # publication outlives the flow it names unless something removes
@@ -502,9 +453,7 @@ class FlowService:
 
             await repository.delete_row(flow_id)
 
-            logger.info(
-                f"Successfully deleted flow {flow_id} with all its executions (group verified)"
-            )
+            logger.info(f"Successfully deleted flow {flow_id}")
             return True
 
         except KasalError:
@@ -512,12 +461,8 @@ class FlowService:
             raise
         except Exception as e:
             await self.session.rollback()
-            logger.error(
-                f"Error force deleting flow with executions and group check: {str(e)}"
-            )
-            raise KasalError(
-                detail=f"Error force deleting flow with executions: {str(e)}"
-            ) from e
+            logger.error(f"Error deleting flow {flow_id}: {str(e)}")
+            raise KasalError(detail=f"Error deleting flow: {str(e)}") from e
 
     # Backward compatibility methods (no group isolation)
 

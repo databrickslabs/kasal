@@ -1,6 +1,6 @@
 """Regression tests for force-deleting flows against a real SQLite database.
 
-Reproduces the bug where ``force_delete_flow_with_executions`` passed a
+Reproduces the bug where ``the flow delete`` passed a
 ``uuid.UUID`` object straight into a raw ``text()`` query:
 
     sqlite3.ProgrammingError: Error binding parameter 1: type 'UUID' is not supported
@@ -50,8 +50,9 @@ class _Ctx:
 
 
 @pytest.mark.asyncio
-async def test_force_delete_flow_with_uuid_object(session_factory):
-    """A UUID object (as the router passes it) deletes the flow and its executions."""
+@pytest.mark.parametrize("with_runs, runs_left", [(False, 1), (True, 0)])
+async def test_the_runs_go_only_when_asked(session_factory, with_runs, runs_left):
+    """Deleting a flow used to delete its whole run history with it."""
     flow_id = uuid.uuid4()
     async with session_factory() as s:
         s.add(Flow(id=flow_id, name="todelete", group_id="g1"))
@@ -68,7 +69,9 @@ async def test_force_delete_flow_with_uuid_object(session_factory):
 
     async with session_factory() as s:
         svc = FlowService(session=s)
-        assert await svc.force_delete_flow_with_executions(flow_id) is True
+        assert await svc.delete_flow_with_group_check(
+            flow_id, _Ctx(group_ids=["g1"]), with_runs=with_runs
+        )
         await s.commit()
 
     async with session_factory() as s:
@@ -77,7 +80,7 @@ async def test_force_delete_flow_with_uuid_object(session_factory):
             await s.execute(text("SELECT COUNT(*) FROM executionhistory"))
         ).scalar()
         assert flows == 0
-        assert execs == 0
+        assert execs == runs_left
 
 
 @pytest.mark.asyncio
@@ -91,9 +94,7 @@ async def test_force_delete_flow_with_group_check_uuid_object(session_factory):
     async with session_factory() as s:
         svc = FlowService(session=s)
         assert (
-            await svc.force_delete_flow_with_executions_with_group_check(
-                flow_id, _Ctx(group_ids=["g1"])
-            )
+            await svc.delete_flow_with_group_check(flow_id, _Ctx(group_ids=["g1"]))
             is True
         )
         await s.commit()
@@ -131,9 +132,7 @@ async def test_deleting_a_flow_withdraws_its_publication(session_factory):
     async with session_factory() as s:
         svc = FlowService(session=s)
         assert (
-            await svc.force_delete_flow_with_executions_with_group_check(
-                flow_id, _Ctx(group_ids=["g1"])
-            )
+            await svc.delete_flow_with_group_check(flow_id, _Ctx(group_ids=["g1"]))
             is True
         )
         await s.commit()
@@ -146,39 +145,49 @@ async def test_deleting_a_flow_withdraws_its_publication(session_factory):
 
 
 @pytest.mark.asyncio
-async def test_the_ungrouped_force_delete_also_withdraws(session_factory):
-    """``delete_all_flows_for_group`` loops through the UNGROUPED variant, so a
-    cleanup living only on the group-checked twin never runs for a bulk delete."""
+async def test_deleting_all_flows_withdraws_them_and_keeps_the_runs(session_factory):
     from src.models.crew_publication import CrewPublication
 
-    flow_id = uuid.uuid4()
     async with session_factory() as s:
-        s.add(Flow(id=flow_id, name="published", group_id="g1"))
-        s.add(
-            CrewPublication(
-                entity_type="flow",
-                entity_id=str(flow_id),
-                external_name="swiss_news",
-                description="Swiss news, daily.",
-                protocols=["mcp"],
-                group_id="g1",
+        for name in ("one", "two"):
+            flow_id = uuid.uuid4()
+            s.add(Flow(id=flow_id, name=name, group_id="g1"))
+            s.add(
+                CrewPublication(
+                    entity_type="flow",
+                    entity_id=str(flow_id),
+                    external_name=name,
+                    description="d",
+                    protocols=["mcp"],
+                    group_id="g1",
+                )
             )
-        )
+            s.add(
+                ExecutionHistory(
+                    job_id=f"job-{name}",
+                    flow_id=flow_id,
+                    execution_type="flow",
+                    status="COMPLETED",
+                    run_name=name,
+                )
+            )
+        s.add(Flow(id=uuid.uuid4(), name="of another workspace", group_id="g2"))
         await s.commit()
 
     async with session_factory() as s:
-        assert await FlowService(session=s).force_delete_flow_with_executions(flow_id)
+        await FlowService(session=s).delete_all_flows_for_group(_Ctx(["g1"]))
         await s.commit()
 
     async with session_factory() as s:
-        remaining = (
-            await s.execute(text("SELECT COUNT(*) FROM publications"))
-        ).scalar()
-        assert remaining == 0
+        counts = [
+            (await s.execute(text(f"SELECT COUNT(*) FROM {table}"))).scalar()
+            for table in ("flows", "publications", "executionhistory")
+        ]
+        assert counts == [1, 0, 2]
 
 
 @pytest.mark.asyncio
-async def test_force_delete_accepts_string_flow_id(session_factory):
+async def test_delete_accepts_string_flow_id(session_factory):
     """A string flow_id is coerced and matched against the stored hex form."""
     flow_id = uuid.uuid4()
     async with session_factory() as s:
@@ -187,7 +196,9 @@ async def test_force_delete_accepts_string_flow_id(session_factory):
 
     async with session_factory() as s:
         svc = FlowService(session=s)
-        assert await svc.force_delete_flow_with_executions(str(flow_id)) is True
+        assert await svc.delete_flow_with_group_check(
+            str(flow_id), _Ctx(group_ids=["g1"])
+        )
         await s.commit()
 
     async with session_factory() as s:

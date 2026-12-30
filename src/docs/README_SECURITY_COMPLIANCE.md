@@ -300,7 +300,7 @@ Clean input produced no warning: zero false positives on normal financial/resear
 
 **Kasal implementation:** `src/backend/src/services/guardrails/core/llm_injection_guardrail.py`
 
-An opt-in `LLMInjectionGuardrail` (type `"prompt_injection_check"`) uses a foundational model (default: `databricks-claude-sonnet-4-5`) as the security classifier. The system prompt follows the document's foundational-model template pattern: classify as `SAFE` or `INJECTION`. Fails-open on LLM errors.
+An opt-in `LLMInjectionGuardrail` (type `"prompt_injection_check"`) uses a foundational model (default: `databricks-claude-sonnet-4-5`) as the security classifier. The system prompt follows the document's foundational-model template pattern: classify as `SAFE` or `INJECTION`. The whole output is checked, in overlapping parts of 12,000 characters with one LLM call each. Fails-open on LLM errors.
 
 **Known gap, Prompt Guard 2 not integrated:**
 The document's *preferred* solution is the fine-tuned Prompt Guard 2 model. Kasal uses a foundational model as the fallback path. This is explicitly permitted by the document when specialized model availability cannot be guaranteed. Integration of Prompt Guard 2 as an optional model target is a future enhancement.
@@ -337,7 +337,7 @@ The document's *preferred* solution is the fine-tuned Prompt Guard 2 model. Kasa
 
 **Kasal implementation:** `src/backend/src/services/guardrails/core/self_reflection_guardrail.py`
 
-An opt-in `SelfReflectionGuardrail` (type `"self_reflection"`) uses an LLM to compare the task output against the intended goal. Responds `PASS` or `FAIL`. A `FAIL` verdict causes the task to retry (CrewAI's native retry mechanism). Fails-open on LLM errors.
+An opt-in `SelfReflectionGuardrail` (type `"self_reflection"`) uses an LLM to compare the task output against the intended goal. Responds `PASS` or `FAIL`. It reads the first 10,000 characters of the goal and 60,000 of the output, and is told when either was longer. A `FAIL` verdict causes the task to retry (CrewAI's native retry mechanism). Fails-open on LLM errors.
 
 **Runtime proof (guardrails.log, Mar 4 2026):**
 ```text
@@ -683,7 +683,7 @@ Four MEDIUM-severity regex patterns were tightened to reduce false positives on 
 **Document says:**
 > The agent should only have access to resources that the user initiating the request is already authorized to view. Use the "On Behalf Of" (OBO) user authorization offered for Databricks Apps.
 
-**Kasal:** OBO authentication is implemented for all Databricks resource access (Unity Catalog, Vector Search, Genie). Agents operate within the authorisation scope of the user's token, not elevated service principal credentials.
+**Kasal:** OBO authentication is implemented for all Databricks resource access (Unity Catalog, Vector Search, Genie). In a run that a signed-in user starts, agents operate within the authorisation scope of that user's token. Scheduled and triggered runs have no user token and use the app's service principal, so its grants are the limit there; see [which identity a run uses](./SECURITY.md#identity-and-on-behalf-of-obo).
 
 OBO is only as strong as the identity it is keyed to. Inside Databricks Apps, Kasal trusts only the `X-Forwarded-Email`, `X-Forwarded-User` and `X-Forwarded-Access-Token` headers the platform proxy sets; client-supplied `X-Auth-Request-*` headers are stripped before any handler sees them, and every API route that depends on `get_group_context` fails closed with `401` when no identity is present. For the full rules, see [identity and request authentication](./SECURITY.md#identity-and-request-authentication).
 

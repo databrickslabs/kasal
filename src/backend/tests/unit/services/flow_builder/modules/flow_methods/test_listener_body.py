@@ -107,7 +107,7 @@ class TestListenerMethodBody:
 
     @pytest.mark.asyncio
     async def test_listener_large_context_injection(self):
-        """Covers lines 550-558: large previous output (>2K chars) - brief context."""
+        """A previous output of more than 2,000 characters runs the crew."""
         task = make_task()
         method = FlowMethodFactory.create_listener_method(
             method_name="listener_0",

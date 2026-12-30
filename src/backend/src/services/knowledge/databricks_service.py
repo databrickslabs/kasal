@@ -16,6 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import KasalError, UnprocessableEntityError
 from src.repositories.databricks_volume_repository import DatabricksVolumeRepository
+from src.services.knowledge.file_text import (
+    UnreadableFileError,
+    plain_text,
+    word_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -358,8 +363,8 @@ class DatabricksKnowledgeService:
     def _extract_text_content(self, filename: str, content: Any) -> Dict[str, Any]:
         """Extract embeddable text from raw file content (bytes or str).
 
-        PDFs go through pdfminer.six text extraction; everything else is
-        decoded as UTF-8 (lossy fallback). Shared by the temp-file upload
+        PDFs go through pdfminer.six, Excel and Word files through their own
+        readers, and everything else is decoded as text. Shared by the temp-file upload
         path and the legacy volume read path so both extract identically.
 
         Returns:
@@ -413,14 +418,14 @@ class DatabricksKnowledgeService:
         if lower_name.endswith((".xlsx", ".xls")):
             return self._extract_spreadsheet_text(filename, content)
 
-        # For non-PDF files, decode as text
-        if isinstance(content, bytes):
-            try:
-                content = content.decode("utf-8")
-            except UnicodeDecodeError:
-                logger.warning(f"Failed to decode {filename} as UTF-8")
-                content = content.decode("utf-8", errors="ignore")
-        return {"status": "success", "content": content}
+        if not isinstance(content, bytes):
+            return {"status": "success", "content": content}
+        read = word_text if lower_name.endswith((".docx", ".doc")) else plain_text
+        try:
+            return {"status": "success", "content": read(filename, content)}
+        except UnreadableFileError as err:
+            logger.warning("Knowledge upload refused: %s", err)
+            return {"status": "error", "message": str(err)}
 
     def _extract_spreadsheet_text(self, filename: str, content: Any) -> Dict[str, Any]:
         """Extract embeddable text from an Excel workbook (.xlsx / .xls).

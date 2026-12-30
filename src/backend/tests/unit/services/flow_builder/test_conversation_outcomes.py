@@ -381,6 +381,32 @@ class TestMaterialForAnswering:
 
         assert material_from_state({"gather": "", "compare": None}) == {}
 
+    def test_a_long_output_is_material_to_its_end(self):
+        # Cut at 4,000 characters, a question about the second page of a report
+        # was answered with "the material does not contain that".
+        from src.services.flow_builder.conversation.retrieval import material_from_state
+
+        report = "page one. " * 2_000 + "the conclusion"
+        assert material_from_state({"report": report}) == {"report": report}
+
+    def test_an_output_stored_under_several_names_is_given_once(self):
+        from src.services.flow_builder.conversation.retrieval import material_from_state
+
+        state = {"starting_point_0": "same", "Research": "same", "Compare": "other"}
+        assert sorted(material_from_state(state).values()) == ["other", "same"]
+
+    def test_past_the_budget_the_longest_is_shortened_and_says_so(self):
+        from src.services.flow_builder.conversation.retrieval import (
+            MATERIAL_CHAR_BUDGET,
+            material_from_state,
+        )
+
+        material = material_from_state(
+            {"short": "s" * 500, "long": "l" * (MATERIAL_CHAR_BUDGET + 1)}
+        )
+        assert material["short"] == "s" * 500
+        assert "[Shortened:" in material["long"]
+
     def test_no_material_means_it_cannot_be_answered(self):
         # Falls back to running the flow rather than answering from nothing.
         from src.services.flow_builder.conversation.retrieval import answer_from_state

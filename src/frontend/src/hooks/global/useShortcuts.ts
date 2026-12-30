@@ -20,21 +20,21 @@ export const DEFAULT_SHORTCUTS: ShortcutConfig[] = [
   { action: 'fitView', keys: ['Control', '0'], description: 'Fit view to all nodes' },
   { action: 'zoomIn', keys: ['Control', '='], description: 'Zoom in' },
   { action: 'zoomOut', keys: ['Control', '-'], description: 'Zoom out' },
-  { action: 'toggleFullscreen', keys: ['f'], description: 'Toggle fullscreen mode' },
 
   // Edit Operations
-  { action: 'undo', keys: ['Control', 'z'], description: 'Undo last action' },
-  { action: 'redo', keys: ['Control', 'Shift', 'z'], description: 'Redo last undone action' },
-  { action: 'redo', keys: ['Control', 'y'], description: 'Redo last undone action' },
-  { action: 'selectAll', keys: ['Control', 'a'], description: 'Select all nodes' },
-  { action: 'copy', keys: ['Control', 'c'], description: 'Copy selected nodes' },
-  { action: 'paste', keys: ['Control', 'v'], description: 'Paste copied nodes' },
+  { action: 'undo', keys: ['Control', 'z'], description: 'Undo the last canvas change (add, delete, move, connect)' },
+  { action: 'redo', keys: ['Control', 'Shift', 'z'], description: 'Redo the last undone change' },
+  { action: 'redo', keys: ['Control', 'y'], description: 'Redo the last undone change' },
+  { action: 'selectAll', keys: ['Control', 'a'], description: 'Select all nodes (Shift+drag selects some)' },
+  { action: 'copy', keys: ['Control', 'c'], description: 'Copy the selected agents, tasks or crews' },
+  { action: 'paste', keys: ['Control', 'v'], description: 'Paste them as new copies' },
 
   // Connection Operations
   { action: 'generateConnections', keys: ['c', 'c'], description: 'Generate connections between agents and tasks' },
 
   // Crew Operations
   { action: 'openSaveCrew', keys: ['s', 's'], description: 'Open Save Crew dialog' },
+  { action: 'openSaveCrew', keys: ['Control', 's'], description: 'Open Save Crew dialog' },
   { action: 'executeCrew', keys: ['e', 'c'], description: 'Execute Crew' },
   { action: 'executeFlow', keys: ['e', 'f'], description: 'Execute Flow' },
   { action: 'showRunResult', keys: ['s', 'r'], description: 'Show Run Result dialog' },
@@ -58,15 +58,15 @@ interface UseShortcutsOptions {
   flowInstance?: ReactFlowInstance | null;
   onDeleteSelected?: (selectedNodes: Node[], selectedEdges: Edge[]) => void;
   onClearCanvas?: () => void;
-  onUndo?: () => void;
-  onRedo?: () => void;
-  onSelectAll?: () => void;
-  onCopy?: () => void;
-  onPaste?: () => void;
+  // These return false when there was nothing to do: the browser keeps the key.
+  onUndo?: () => boolean;
+  onRedo?: () => boolean;
+  onSelectAll?: () => boolean;
+  onCopy?: () => boolean;
+  onPaste?: () => boolean;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onFitView?: () => void;
-  onToggleFullscreen?: () => void;
   onGenerateConnections?: () => void;
   onOpenSaveCrew?: () => void;
   onExecuteCrew?: () => void;
@@ -102,7 +102,6 @@ const useShortcuts = ({
   onZoomIn,
   onZoomOut,
   onFitView,
-  onToggleFullscreen,
   onGenerateConnections,
   onOpenSaveCrew,
   onExecuteCrew,
@@ -178,7 +177,7 @@ const useShortcuts = ({
 
   // Define the type for the handlers object
   type HandlerMap = {
-    [key: string]: () => void | Promise<void>;
+    [key: string]: () => void | boolean | Promise<void>;
   };
 
   // Memoize the handler map to prevent unnecessary re-renders
@@ -271,14 +270,13 @@ const useShortcuts = ({
       },
       'openCrewFlowDialog': () => onOpenCrewFlowDialog?.(),
       'openFlowDialog': () => onOpenFlowDialog?.(),
-      'undo': () => onUndo?.(),
-      'redo': () => onRedo?.(),
-      'selectAll': () => onSelectAll?.(),
-      'copy': () => onCopy?.(),
-      'paste': () => onPaste?.(),
+      'undo': () => onUndo?.() ?? false,
+      'redo': () => onRedo?.() ?? false,
+      'selectAll': () => onSelectAll?.() ?? false,
+      'copy': () => onCopy?.() ?? false,
+      'paste': () => onPaste?.() ?? false,
       'zoomIn': () => onZoomIn?.(),
       'zoomOut': () => onZoomOut?.(),
-      'toggleFullscreen': () => onToggleFullscreen?.(),
       'generateConnections': () => onGenerateConnections?.(),
       'changeLLMForAllAgents': () => {
         if (onChangeLLMForAllAgents) {
@@ -318,7 +316,7 @@ const useShortcuts = ({
     onDeleteSelected, flowInstance, enableWorkflowStore, nodes, edges, setNodes, setEdges, filterNodes, filterEdges,
     onClearCanvas, clearWorkflow, onFitView,
     onOpenSaveCrew, onExecuteCrew, onExecuteFlow, onOpenCrewFlowDialog, onOpenFlowDialog, onUndo, onRedo, onSelectAll,
-    onCopy, onPaste, onZoomIn, onZoomOut, onToggleFullscreen, onGenerateConnections,
+    onCopy, onPaste, onZoomIn, onZoomOut, onGenerateConnections,
     onChangeLLMForAllAgents, onChangeMaxRPMForAllAgents, onChangeToolsForAllAgents,
     onOpenLLMDialog, onOpenToolDialog, onOpenMaxRPMDialog, onOpenMCPConfigDialog,
     executeCrewAction, executeFlowAction,
@@ -420,30 +418,29 @@ const useShortcuts = ({
 
 
 
-      // First check for modifier key combinations (like Ctrl+=, Ctrl+-)
+      // First check for modifier key combinations (like Ctrl+=, Ctrl+-). Both
+      // ways round: Ctrl+D holds every key of "d d", and it cleared the canvas.
+      const pressed = new Set(currentCombination.map(key => key.toLowerCase()));
       const modifierShortcut = currentShortcuts.find(shortcut => {
-        if (shortcut.keys.length === currentCombination.length) {
-          return shortcut.keys.every(key =>
-            currentCombination.some(combo =>
-              key.toLowerCase() === combo.toLowerCase()
-            )
-          );
-        }
-        return false;
+        const keys = new Set(shortcut.keys.map(key => key.toLowerCase()));
+        return shortcut.keys.length === pressed.size
+          && keys.size === pressed.size
+          && [...keys].every(key => pressed.has(key));
       });
-
 
       if (modifierShortcut) {
         // console.log('useShortcuts - Matched modifier shortcut:', modifierShortcut);
         const handler = handlerRef.current ? handlerRef.current[modifierShortcut.action] : null;
         if (handler) {
           // console.log('useShortcuts - Executing modifier handler for:', modifierShortcut.action);
-          handler();
-
-          event.preventDefault();
+          if (handler() !== false) event.preventDefault();
           return;
         }
       }
+
+      // The sequences below are typed without modifiers: Ctrl+C is not a "c",
+      // and Shift, held to select nodes, is no key of a sequence.
+      if (event.ctrlKey || event.metaKey || event.altKey || event.key === 'Shift') return;
 
       // If no modifier combination matched, handle sequential shortcuts
       const isShortcutKey = currentShortcuts.some(shortcut =>
@@ -510,15 +507,11 @@ const useShortcuts = ({
     window.addEventListener('keydown', handleKeyDown);
     // console.log(`useShortcuts - Event listener attached for instance ${currentInstanceId}`);
 
-    // Capture the current timer value
-    const currentTimer = sequenceTimer.current;
-
     return () => {
       // console.log(`useShortcuts - Cleaning up event listener for instance ${currentInstanceId}`);
+      // The timer that ends a sequence keeps running: without it, a key typed
+      // before this listener was replaced would stay in front of the next one.
       window.removeEventListener('keydown', handleKeyDown);
-      if (currentTimer) {
-        clearTimeout(currentTimer);
-      }
     };
   // Only disabled, shortcuts, and instanceId are needed as dependencies
   // handlers are accessed through handlerRef.current to avoid re-registering the event listener

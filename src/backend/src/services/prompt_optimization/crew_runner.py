@@ -29,6 +29,7 @@ from typing import (
     Unpack,
 )
 
+from src.core.text_clip import clip
 from src.services.prompt_optimization.candidate_executor import _CandidateExecutor
 from src.services.prompt_optimization.gepa import crew_prompts, reflection
 from src.services.prompt_optimization.gepa.crew_doc import (
@@ -304,7 +305,9 @@ def _training_signal(job: CrewOptimizationJob) -> _TrainingSignal:
     # Ground truth rides GEPA's expectations channel too — the
     # reflective dataset surfaces it to the mutator as explicit
     # targets, not just prose inside the request.
-    train_expectations["human_requirements"] = req_block[:2000]
+    train_expectations["human_requirements"] = clip(
+        req_block, crew_prompts.JUDGED_CHARS
+    )
     # The requirements must ALSO reach GEPA's reflection model,
     # which only sees training inputs and scorer feedback — a
     # judge that grades 0 "because wrong region" is useless to a
@@ -376,7 +379,9 @@ def _log_eval_trace(
                     "candidate_prompts": template[:4000],
                 }
             )
-            span.set_outputs({"deliverable": deliverable[:8000]})
+            span.set_outputs(
+                {"deliverable": clip(deliverable, crew_prompts.JUDGED_CHARS)}
+            )
             mlflow.update_current_trace(tags=trace_tags(job.crew_id, job.group_id))
     except Exception as trace_err:
         # Warning, not debug: a lost trace means the user

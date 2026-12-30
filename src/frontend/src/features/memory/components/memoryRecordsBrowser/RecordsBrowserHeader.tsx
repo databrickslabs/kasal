@@ -68,18 +68,20 @@ const BrowserTitleRow: React.FC<{ browser: RecordsBrowserModel; onClose: () => v
         <RefreshIcon fontSize="small" />
       </IconButton>
     </Tooltip>
-    <Tooltip title="Delete all memory records for this group">
-      <span>
-        <IconButton
-          size="small"
-          color="error"
-          onClick={() => browser.deletion.setConfirmOpen(true)}
-          disabled={browser.loading || browser.deletion.deleting || browser.records.length === 0}
-        >
-          <DeleteOutlineIcon fontSize="small" />
-        </IconButton>
-      </span>
-    </Tooltip>
+    {browser.deletion.canDelete && (
+      <Tooltip title="Delete all memory records for this group">
+        <span>
+          <IconButton
+            size="small"
+            color="error"
+            onClick={() => browser.deletion.setConfirmOpen(true)}
+            disabled={browser.loading || browser.deletion.deleting || browser.records.length === 0}
+          >
+            <DeleteOutlineIcon fontSize="small" />
+          </IconButton>
+        </span>
+      </Tooltip>
+    )}
     <IconButton size="small" onClick={onClose}>
       <CloseIcon fontSize="small" />
     </IconButton>

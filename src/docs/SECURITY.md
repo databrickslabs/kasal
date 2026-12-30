@@ -63,6 +63,7 @@ Beyond the tenant filter, these routes carry their own role or ownership checks.
 | `POST /groups`, and `GET`, `PUT`, `DELETE /groups/{group_id}` with its `/users` routes | System admins, or admins of the selected teamspace (`get_admin_user`). The `/{group_id}` routes also require admin of that target teamspace, so an admin of the selected teamspace cannot read or change another one | `403` | `api/group_router.py`, `dependencies/admin_auth.py` |
 | `PUT /users/{user_id}/permissions` and `DELETE /users/{user_id}` | System admins only. Removing admin rights from, or deleting, the last system admin is refused | `403` for a non-admin; `409` for the last system admin | `api/users_router.py`, `services/groups/users.py` |
 | `DELETE /executions/history` (the whole run history: runs, traces, logs and the workflow-recipe library) | Workspace admins, with one workspace selected, and any user in their own personal workspace. A `job_id` query is refused rather than read as "delete everything" | `403` for another role; `400` with no single workspace selected or with `job_id` | `api/execution_history_router.py`, `utils/permissions.py` (`can_clear_workspace_history`) |
+| `DELETE /memory-backend/records` (every memory record in the workspace) | The same rule as `DELETE /executions/history` | `403` for another role; `400` with no single workspace selected | `api/memory_backend/records_router.py` |
 | `DELETE /traces/` (every trace in the workspace) | The same rule as `DELETE /executions/history` | `403` for another role; `400` with no single workspace selected | `api/execution_trace_router.py` |
 | `DELETE /executions/history/{execution_id}` and `DELETE /executions/{job_id}` (one run) | Workspace editors and admins | `403` for operators | `api/execution_history_router.py` |
 | Chat `/delete crew <name>` and `/delete flow <name>` (`POST /dispatcher/dispatch`) | Workspace editors and admins, the same rule as `DELETE /crews/{id}` and `DELETE /flows/{id}`. The target is the exact name (case-insensitive) or id, never part of a name. A command without `--confirm` deletes nothing and replies with the exact `/delete <crew or flow> <id> --confirm` command to send; a command that already ends in `--confirm` and names exactly one item deletes it. Several items with one name are listed by id and nothing is deleted. Only a typed slash command deletes: a delete intent from the language-model classifier is refused. `/help` lists the commands only to editors and admins | A chat reply, and nothing deleted | `services/chat/catalog_delete.py` |
@@ -83,7 +84,21 @@ On the local SQLite database: `sqlite3 src/backend/app.db "UPDATE users SET is_s
 
 ## Identity and on-behalf-of (OBO)
 
-Every action runs as the signed-in user. All Databricks resource access (Unity Catalog, Vector Search, Genie) uses on-behalf-of (OBO) user authorization, so agents operate within the scope of the user's own token rather than elevated service principal credentials. An agent can only read what the user is already authorized to view, and Kasal does not grant tools permissions beyond the specific API calls they wrap. Because Kasal relies on OBO, it does not store long-lived Databricks tokens in `.env` files, and API keys are stored encrypted in the database rather than as plain environment variables.
+Which identity reaches Databricks (Unity Catalog, Vector Search, Genie) depends on how a run starts:
+
+| How the run starts | Identity used |
+| --- | --- |
+| A signed-in user starts it | The user, through on-behalf-of (OBO) authorization with their own token |
+| A schedule | The app's service principal |
+| An event trigger | The app's service principal |
+
+A scheduled or triggered run has no signed-in user and so no user token. It reads what the **app's service principal** is allowed to read, whoever created the schedule or sent the event. The same happens in an interactive run when the workspace refuses the user's token: the request falls through to the service principal.
+
+> [!IMPORTANT] Grant the app's service principal only the data that every member of every teamspace may see. A user who can schedule a crew can reach whatever the service principal can reach.
+
+Without a service principal (local development), those runs use the personal access token stored for the teamspace. When a service principal is configured but its token cannot be obtained, the call fails; it does not fall back to a stored token. The chain is in `src/backend/src/utils/databricks_auth.py`.
+
+Kasal does not grant tools permissions beyond the specific API calls they wrap. It does not store long-lived Databricks tokens in `.env` files, and API keys are stored encrypted in the database rather than as plain environment variables.
 
 See [security compliance](./README_SECURITY_COMPLIANCE.md) (design items D1 to D4) for details.
 

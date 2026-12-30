@@ -144,6 +144,17 @@ def _is_empty(value: object) -> bool:
     return not value or value in ("null", "{}", "[]")
 
 
+def keyed_input(cfg: dict[str, object], prev_data: dict[str, object]) -> str | None:
+    """The input ``keyed_handoff`` hands ``prev_data`` to, when the tool has it."""
+    if "visual_mappings_json" in cfg and (
+        "visual_mappings" in prev_data or "visual_mappings_json" in prev_data
+    ):
+        return "visual_mappings_json"
+    if "report_references_json" in cfg and isinstance(prev_data.get("reports"), list):
+        return "report_references_json"
+    return None
+
+
 def keyed_handoff(
     cfg: dict[str, object], prev_data: dict[str, object]
 ) -> tuple[bool, list[str]]:
@@ -161,19 +172,13 @@ def keyed_handoff(
       Without this the mapper of the ``dashboard`` flow found no report and
       answered "No report_references_json available".
     """
-    if "visual_mappings_json" in cfg and (
-        "visual_mappings" in prev_data or "visual_mappings_json" in prev_data
-    ):
-        if not _is_empty(cfg.get("visual_mappings_json")):
-            return True, []
-        raw = prev_data.get("visual_mappings_json") or prev_data.get(
-            "visual_mappings", []
-        )
-        cfg["visual_mappings_json"] = raw if isinstance(raw, str) else json.dumps(raw)
-        return True, ["visual_mappings_json"]
-    if "report_references_json" in cfg and isinstance(prev_data.get("reports"), list):
-        if not _is_empty(cfg.get("report_references_json")):
-            return True, []
-        cfg["report_references_json"] = json.dumps(prev_data)
-        return True, ["report_references_json"]
-    return False, []
+    target = keyed_input(cfg, prev_data)
+    if target is None:
+        return False, []
+    if not _is_empty(cfg.get(target)):
+        return True, []
+    raw: object = prev_data
+    if target == "visual_mappings_json":
+        raw = prev_data.get(target) or prev_data.get("visual_mappings", [])
+    cfg[target] = raw if isinstance(raw, str) else json.dumps(raw)
+    return True, [target]

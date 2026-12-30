@@ -71,7 +71,7 @@ async def test_operator_cannot_create_update_or_delete_a_flow():
     # Nothing reached the service — the gate is before any work.
     svc.create_flow_with_group.assert_not_awaited()
     svc.update_flow_with_group_check.assert_not_awaited()
-    svc.force_delete_flow_with_executions_with_group_check.assert_not_awaited()
+    svc.delete_flow_with_group_check.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -127,9 +127,7 @@ async def test_editor_can_still_publish_and_delete():
     flow_svc = AsyncMock()
     flow = make_flow()
     flow_svc.get_flow_with_group_check = AsyncMock(return_value=flow)
-    flow_svc.force_delete_flow_with_executions_with_group_check = AsyncMock(
-        return_value=True
-    )
+    flow_svc.delete_flow_with_group_check = AsyncMock(return_value=True)
 
     deleted = await delete_flow(flow.id, service=flow_svc, group_context=gc("editor"))
     assert deleted["status"] == "success"

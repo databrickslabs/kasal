@@ -7,10 +7,7 @@ import { ResultValue } from '../../../types/execution/result';
 import { useTranslation } from 'react-i18next';
 import { useRunResult } from '../../../hooks/global/useExecutionResult';
 import { useRunHistory } from '../../../hooks/global/useExecutionHistory';
-import { usePermissions } from '../../../hooks/usePermissions';
-import { usePermissionStore } from '../../../store/permissions';
-import { useGroupStore } from '../../../store/groups';
-import { isPersonalWorkspaceId, usePersonalGroupId } from '../../../store/user';
+import { useCanClearWorkspace } from '../../../hooks/useCanClearWorkspace';
 import RunHistoryHeader from './runHistory/RunHistoryHeader';
 import RunHistoryList from './runHistory/RunHistoryList';
 import RunHistoryDialogs from './runHistory/RunHistoryDialogs';
@@ -33,19 +30,6 @@ interface RunHistoryProps {
   onExecutionCountChange?: (count: number) => void;
 }
 
-/**
- * Wiping the whole history (runs, traces, logs, recipes) is an admin action,
- * and every user may clear their own personal workspace.
- */
-const useCanDeleteAllRuns = (): boolean => {
-  const { userRole } = usePermissions();
-  const isSystemAdmin = usePermissionStore(state => state.isSystemAdmin);
-  const currentGroupId = useGroupStore(state => state.currentGroupId);
-  const personalGroupId = usePersonalGroupId();
-  return userRole === 'admin' || isSystemAdmin
-    || isPersonalWorkspaceId(currentGroupId, personalGroupId);
-};
-
 const cardSx = {
   boxShadow: 'none', height: '100%', borderRadius: 0, backgroundImage: 'none',
   bgcolor: 'transparent', color: 'text.primary',
@@ -55,7 +39,7 @@ const cardContentSx = { p: 0, height: '100%', '&:last-child': { pb: 0 }, display
 const RunHistory = forwardRef<RunHistoryRef, RunHistoryProps>(({ onClose, onExecutionCountChange, jobIds, title = 'Activity', embedded = false }, ref) => {
   const { t } = useTranslation();
   const { showRunResult, selectedRun, isOpen, closeRunResult } = useRunResult();
-  const canDeleteAllRuns = useCanDeleteAllRuns();
+  const canDeleteAllRuns = useCanClearWorkspace();
   const dark = useThemeStore(state => state.isDarkMode);
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const history = useRunHistory(jobIds);
