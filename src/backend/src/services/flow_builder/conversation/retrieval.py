@@ -28,6 +28,8 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from src.core.text_clip import clip, fair_shares
+
 logger = logging.getLogger(__name__)
 
 #: Channels that are bookkeeping rather than material a question is about.
@@ -47,9 +49,11 @@ _NOT_MATERIAL = {
     "kasal_crew_identities",
 }
 
-#: Per-channel cap. A crew output can be a whole report; the answer needs enough
-#: to be accurate, not the entire corpus in one prompt.
-MATERIAL_CHAR_CAP = 4000
+#: How much material one question may bring, all channels together (about 30k
+#: tokens). Outputs that fit are whole; the longest are shortened first, with a
+#: notice. A fixed 4,000 characters per output made the model answer "that is not
+#: in the material" about the second page of a report.
+MATERIAL_CHAR_BUDGET = 100_000
 
 _INSTRUCTIONS = (
     "You answer a question using ONLY the material below, which a workflow has "
@@ -65,7 +69,8 @@ def material_from_state(state: Any) -> Dict[str, str]:
 
     Bookkeeping channels are excluded: a question is about the work, and putting
     the conversation and the identity hashes in front of the model wastes the
-    budget that should go to the material itself.
+    budget that should go to the material itself. An output stored under several
+    names (its method, its crew, a slug) is there once.
     """
     try:
         dump = state.model_dump() if hasattr(state, "model_dump") else dict(state)
@@ -80,8 +85,12 @@ def material_from_state(state: Any) -> Dict[str, str]:
         if value in (None, "", [], {}):
             continue
         text = value if isinstance(value, str) else json.dumps(value, default=str)
-        material[str(key)] = text[:MATERIAL_CHAR_CAP]
-    return material
+        if text not in material.values():
+            material[str(key)] = text
+    shares = fair_shares([len(t) for t in material.values()], MATERIAL_CHAR_BUDGET)
+    return {
+        name: clip(text, share) for (name, text), share in zip(material.items(), shares)
+    }
 
 
 def render_material(material: Dict[str, str]) -> str:

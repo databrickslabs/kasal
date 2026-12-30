@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.text_clip import clip
 from src.services.prompt_optimization.config import DEFAULT_TARGET_MODEL
 from src.services.prompt_optimization.gepa.mlflow_session import (
     mlflow_session,
@@ -27,6 +28,10 @@ from src.services.prompt_optimization.labels.review import trace_filter
 from src.utils.user_context import GroupContext
 
 logger = logging.getLogger(__name__)
+
+#: How much of each answer the grading list shows. Smaller than what the judge
+#: reads: one page of the list holds up to 200 of them.
+REVIEWED_CHARS = 20_000
 
 
 def _judge_link(backend: Any, registry_uri: str) -> Any:
@@ -99,7 +104,7 @@ class JudgeOperationsMixin(PromptOptimizationHost):
                             or getattr(info, "request_id", ""),
                             "timestamp_ms": getattr(info, "timestamp_ms", None)
                             or getattr(info, "request_time", None),
-                            "deliverable": deliverable[:4000],
+                            "deliverable": clip(deliverable, REVIEWED_CHARS),
                             "assessment_count": len(assessments),
                         }
                     )

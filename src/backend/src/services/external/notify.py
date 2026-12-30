@@ -14,7 +14,13 @@ import asyncio
 import logging
 from typing import Any
 
+from src.core.text_clip import clip
+
 logger = logging.getLogger(__name__)
+
+#: How much of a result a notification carries. A longer one ends with a notice,
+#: and the subscriber reads the rest from the task itself.
+RESULT_CHARS = 100_000
 
 
 def notify_state_change(
@@ -58,7 +64,7 @@ async def _notify(job_id: str, status: str, result: Any) -> None:
             "final": is_terminal(state),
         }
         if is_terminal(state) and result is not None:
-            payload["result"] = str(result)[:4000]
+            payload["result"] = clip(str(result), RESULT_CHARS)
 
         async with get_isolated_db_session() as session:
             delivered = await push_delivery.deliver(job_id, payload, session)

@@ -117,13 +117,26 @@ class TestSelfReflectionGuardrailValidate:
         assert "Summarise the Q4 revenue report." in user_msg["content"]
 
     @patch(_RUN_COMPLETION, return_value="PASS")
-    def test_long_output_truncated(self, mock_rc, guardrail):
-        long_text = "B" * 5000
-        guardrail.validate(long_text)
-        messages = mock_rc.call_args[0][1]
-        user_msg = next(m for m in messages if m["role"] == "user")
-        # output cap is 2500 + task goal cap 500 + label text
-        assert len(user_msg["content"]) <= 3200
+    def test_a_long_output_is_reviewed_whole(self, mock_rc, guardrail):
+        # Only the first 2,500 characters were read before.
+        guardrail.validate("B" * 30_000 + "the conclusion")
+        assert "the conclusion" in mock_rc.call_args[0][1][1]["content"]
+
+    @patch(_RUN_COMPLETION, return_value="PASS")
+    def test_the_reviewer_is_told_when_the_output_was_shortened(
+        self, mock_rc, guardrail
+    ):
+        guardrail.validate("B" * 70_000)
+        prompt = mock_rc.call_args[0][1][1]["content"]
+        assert "first 60,000 of 70,000 characters" in prompt
+
+    @patch(_RUN_COMPLETION)
+    def test_a_corrected_retry_is_reviewed_again(self, mock_rc, guardrail):
+        # It got the verdict of the first attempt when both began alike.
+        mock_rc.side_effect = ["FAIL", "PASS"]
+        start = "B" * 65_000
+        assert guardrail.validate(start)["valid"] is False
+        assert guardrail.validate(start + " and the missing part")["valid"] is True
 
     @patch(_RUN_COMPLETION, return_value="PASS")
     def test_task_output_object_extracted(self, mock_rc, guardrail):

@@ -9,7 +9,14 @@ comments say which observed failure each rule exists to prevent.
 import uuid
 from typing import Dict, List, Sequence
 
+from src.core.text_clip import clip
+
 Messages = List[Dict[str, str]]
+
+#: How much of a deliverable a judge reads. At 6,000 characters it graded the
+#: first pages of a report and marked the rest as missing, so the optimizer was
+#: rewarded for putting everything on page one.
+JUDGED_CHARS = 60_000
 
 
 def requirement_distillation_messages(notes: Sequence[str]) -> Messages:
@@ -132,7 +139,7 @@ def checklist_judge_messages(
             "content": (
                 f"Task expectations:\n{rubric}\n\n"
                 f"Requirements from human review:\n{req_lines}\n\n"
-                f"Answer to grade:\n{text[:6000]}"
+                f"Answer to grade:\n{clip(text, JUDGED_CHARS)}"
             ),
         },
     ]
@@ -188,11 +195,11 @@ def answer_first_judge_messages(
                 f"Expectations:\n{rubric}\n"
                 + (
                     "\nYour committed reference answer and required "
-                    f"content:\n{reference[:4000]}\n"
+                    f"content:\n{clip(reference, JUDGED_CHARS)}\n"
                     if reference
                     else ""
                 )
-                + f"\nFinal output:\n{text[:6000]}"
+                + f"\nFinal output:\n{clip(text, JUDGED_CHARS)}"
             ),
         },
     ]

@@ -23,6 +23,7 @@ from collections import OrderedDict
 from typing import Any, Dict
 
 from src.core.logger import LoggerManager
+from src.core.text_clip import clip
 from src.services.guardrails.base_guardrail import BaseGuardrail
 from src.services.guardrails.core.llm_injection_guardrail import _run_completion
 from src.services.guardrails.guardrail_model import DEFAULT_GUARDRAIL_MODEL
@@ -38,6 +39,12 @@ _REVIEWER_SYSTEM = (
 )
 
 _DEFAULT_TASK_DESCRIPTION = "Complete the assigned task correctly."
+
+#: How much of the goal and of the output the reviewer reads. It used to be 500
+#: and 2,500 characters, so an answer was failed for a part it did have. Past
+#: these it is told the text was shortened.
+_GOAL_CHARS = 10_000
+_OUTPUT_CHARS = 60_000
 
 # Default max cache entries (per guardrail instance)
 _DEFAULT_CACHE_SIZE = 128
@@ -95,12 +102,13 @@ class SelfReflectionGuardrail(BaseGuardrail):
             return {"valid": True, "feedback": ""}
 
         prompt = (
-            f"TASK GOAL:\n{self._task_description[:500]}\n\n"
-            f"AGENT OUTPUT:\n{text[:2500]}"
+            f"TASK GOAL:\n{clip(self._task_description, _GOAL_CHARS)}\n\n"
+            f"AGENT OUTPUT:\n{clip(text, _OUTPUT_CHARS)}"
         )
 
-        # Check cache first (key includes task description + output)
-        cache_key = _content_hash(prompt)
+        # Check cache first. The key is the whole text: keyed on the shortened
+        # one, a corrected retry got the verdict of the attempt before it.
+        cache_key = _content_hash(f"{self._task_description}\n\n{text}")
         if cache_key in self._cache:
             self._cache.move_to_end(cache_key)
             logger.debug(

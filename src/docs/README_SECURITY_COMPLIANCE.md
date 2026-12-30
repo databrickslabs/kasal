@@ -300,7 +300,7 @@ Clean input produced no warning: zero false positives on normal financial/resear
 
 **Kasal implementation:** `src/backend/src/services/guardrails/core/llm_injection_guardrail.py`
 
-An opt-in `LLMInjectionGuardrail` (type `"prompt_injection_check"`) uses a foundational model (default: `databricks-claude-sonnet-4-5`) as the security classifier. The system prompt follows the document's foundational-model template pattern: classify as `SAFE` or `INJECTION`. Fails-open on LLM errors.
+An opt-in `LLMInjectionGuardrail` (type `"prompt_injection_check"`) uses a foundational model (default: `databricks-claude-sonnet-4-5`) as the security classifier. The system prompt follows the document's foundational-model template pattern: classify as `SAFE` or `INJECTION`. The whole output is checked, in overlapping parts of 12,000 characters with one LLM call each. Fails-open on LLM errors.
 
 **Known gap, Prompt Guard 2 not integrated:**
 The document's *preferred* solution is the fine-tuned Prompt Guard 2 model. Kasal uses a foundational model as the fallback path. This is explicitly permitted by the document when specialized model availability cannot be guaranteed. Integration of Prompt Guard 2 as an optional model target is a future enhancement.
@@ -337,7 +337,7 @@ The document's *preferred* solution is the fine-tuned Prompt Guard 2 model. Kasa
 
 **Kasal implementation:** `src/backend/src/services/guardrails/core/self_reflection_guardrail.py`
 
-An opt-in `SelfReflectionGuardrail` (type `"self_reflection"`) uses an LLM to compare the task output against the intended goal. Responds `PASS` or `FAIL`. A `FAIL` verdict causes the task to retry (CrewAI's native retry mechanism). Fails-open on LLM errors.
+An opt-in `SelfReflectionGuardrail` (type `"self_reflection"`) uses an LLM to compare the task output against the intended goal. Responds `PASS` or `FAIL`. It reads the first 10,000 characters of the goal and 60,000 of the output, and is told when either was longer. A `FAIL` verdict causes the task to retry (CrewAI's native retry mechanism). Fails-open on LLM errors.
 
 **Runtime proof (guardrails.log, Mar 4 2026):**
 ```text

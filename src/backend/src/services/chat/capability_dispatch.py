@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from uuid import UUID
 
 from src.core.exceptions import ForbiddenError, NotFoundError
+from src.core.text_clip import clip
 from src.models.crew_publication import Publication
 from src.schemas.crew_publication import PublishedCapability
 from src.services.catalog.templates import TemplateService
@@ -53,9 +54,11 @@ AskModels = Callable[
 
 #: How much of a referenced answer rides into the run.
 #:
-#: Enough for a crew to work FROM it (a news summary, a report), not so much
-#: that a routed follow-up carries a whole deck in its config on every turn.
-REFERENCED_ANSWER_CHAR_CAP = 8000
+#: Enough for a crew to work FROM it (a news summary, a full report), not so much
+#: that a routed follow-up carries a whole deck in its config on every turn. What
+#: does not fit is named in the text: cut at 8,000 characters without a word, a
+#: long report became a deck about its first half.
+REFERENCED_ANSWER_CHAR_CAP = 40_000
 
 #: Why no capability ran, phrased for the person who asked. They read
 #: differently on purpose: an empty workspace needs a signpost to the publish
@@ -505,7 +508,7 @@ def _routing_payload(
         # Capped: an assistant turn can be a whole deck, and this rides in the
         # run config on every routed follow-up.
         "referenced_answer": (
-            referenced_answer[:REFERENCED_ANSWER_CHAR_CAP]
+            clip(referenced_answer, REFERENCED_ANSWER_CHAR_CAP)
             if referenced_answer
             else None
         ),
