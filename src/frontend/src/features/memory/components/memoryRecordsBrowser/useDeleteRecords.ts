@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react';
+import { useCanClearWorkspace } from '../../../../hooks/useCanClearWorkspace';
 import { apiClient } from '../../../../shared/api/client';
+import { apiErrorMessage } from '../../../configuration/components/apiErrorMessage';
 import { type RecordsFeedback, deleteSuccessMessage } from './recordsBrowserModel';
 
 interface DeleteRecordsOptions {
@@ -9,6 +11,7 @@ interface DeleteRecordsOptions {
 
 /** "Delete all memory records" confirmation, its request and the result toast. */
 export function useDeleteRecords({ fetchRecords, resetFilters }: DeleteRecordsOptions) {
+  const canDelete = useCanClearWorkspace();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState<RecordsFeedback | null>(null);
@@ -28,7 +31,7 @@ export function useDeleteRecords({ fetchRecords, resetFilters }: DeleteRecordsOp
       resetFilters();
       await fetchRecords();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = apiErrorMessage(err, err instanceof Error ? err.message : String(err));
       setFeedback({ severity: 'error', message: `Delete failed: ${msg}` });
     } finally {
       setDeleting(false);
@@ -36,5 +39,5 @@ export function useDeleteRecords({ fetchRecords, resetFilters }: DeleteRecordsOp
     }
   }, [fetchRecords, resetFilters]);
 
-  return { confirmOpen, setConfirmOpen, deleting, feedback, setFeedback, deleteAll };
+  return { canDelete, confirmOpen, setConfirmOpen, deleting, feedback, setFeedback, deleteAll };
 }
