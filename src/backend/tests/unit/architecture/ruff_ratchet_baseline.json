@@ -376,7 +376,7 @@
   "src/services/flow_builder/modules/flow_methods.py::BLE001": 5,
   "src/services/flow_builder/modules/flow_methods.py::G004": 17,
   "src/services/flow_builder/modules/route_listener.py::BLE001": 2,
-  "src/services/flow_builder/modules/route_listener.py::G004": 16,
+  "src/services/flow_builder/modules/route_listener.py::G004": 13,
   "src/services/flow_builder/modules/task_adapter.py::BLE001": 5,
   "src/services/flow_builder/modules/task_adapter.py::G004": 31,
   "src/services/flow_builder/modules/task_adapter.py::TRY400": 1,

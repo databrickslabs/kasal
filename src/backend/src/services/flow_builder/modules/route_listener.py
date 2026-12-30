@@ -9,8 +9,13 @@ from src.services.flow_builder.conversation.reuse import emit_reused
 from src.services.flow_builder.modules.flow_conditions import state_snapshot
 from src.services.flow_builder.modules.flow_crew_agents import collect_task_agents
 from src.services.flow_builder.modules.flow_crew_run import crew_inputs_from_state
-from src.services.flow_builder.modules.flow_final_answer import extract_final_answer
 from src.services.flow_builder.modules.flow_methods import get_model_context_limits
+from src.services.flow_builder.modules.handoff_context import (
+    handoff_budget,
+    literal_placeholders,
+    previous_outputs,
+    previous_outputs_context,
+)
 from src.services.flow_builder.modules.task_context import (
     task_with_context,
     tasks_for_review,
@@ -116,46 +121,24 @@ def route_listener_factory(
         # Same pattern as create_listener_method in flow_methods.py
         runtime_tasks = []
         previous_output_context = ""
+        # Only the final answer, not the thinking process before it.
+        outputs_before = previous_outputs([previous_output])
 
-        if previous_output:
-            # Get the first agent to determine context limits
+        if outputs_before:
+            # Sized to the first agent's model, and naming what was cut when it
+            # does not fit (handoff_context, as on the listener path).
             first_agent = route_task_list[0].agent if route_task_list else None
-
-            # Get model's context window and max output tokens using ModelConfigService
-            context_window_tokens, max_output_tokens = (
+            limits = (
                 await get_model_context_limits(first_agent, group_ctx)
                 if first_agent
                 else (128000, 16000)
             )
-
-            # Calculate available input budget (subtract output reservation)
-            available_input_tokens = context_window_tokens - max_output_tokens
-
-            # Allocate 60% of available input for previous output
-            # This leaves 40% for system prompts, tools, conversation history, and safety buffer
-            max_context_tokens = int(available_input_tokens * 0.6)
-
-            # Convert tokens to characters (using 3.5 chars/token for safety)
-            max_context_length = int(max_context_tokens * 3.5)
-
-            logger.info(
-                f"Model limits: context={context_window_tokens} tokens, max_output={max_output_tokens} tokens"
-            )
-            logger.info(
-                f"Available input: {available_input_tokens} tokens, allocating {max_context_tokens} tokens ({max_context_length} chars) for previous output"
-            )
-
-            # Create a concise context string to inject into task descriptions
-            # Use extract_final_answer to get only the final answer, not the full thinking process
-            previous_output_str = extract_final_answer([previous_output])
-            if len(previous_output_str) > max_context_length:
-                previous_output_context = f"\n\nContext from previous step:\n{previous_output_str[:max_context_length]}...\n(Output truncated for brevity)"
-            else:
-                previous_output_context = (
-                    f"\n\nContext from previous step:\n{previous_output_str}"
-                )
-            logger.info(
-                f"📤 Injecting previous output context into task descriptions ({len(previous_output_context)} chars)"
+            # No tools: a branch's tools are not loaded with earlier outputs, so
+            # the text is the only way its crew gets them.
+            previous_output_context = previous_outputs_context(
+                outputs_before,
+                tools=(),
+                budget=handoff_budget(*limits),
             )
 
         # Create new Task objects with modified descriptions
@@ -276,7 +259,9 @@ def route_listener_factory(
                 f"Passing {sorted(crew_inputs)} from flow state "
                 f"into route listener crew '{route_crew_name_param}'"
             )
-        result = await crew.kickoff_async(inputs=crew_inputs)
+        result = await crew.kickoff_async(
+            inputs={**literal_placeholders(outputs_before), **crew_inputs}
+        )
         logger.info(
             f"Route listener kickoff_async completed, result type: {type(result)}"
         )

@@ -13,7 +13,6 @@ from src.services.flow_builder.modules.flow_chain_inputs import (
     chain_outputs,
     inject_chain_outputs,
     injection_source,
-    previous_output_context,
     store_previous_outputs,
 )
 from src.services.flow_builder.modules.flow_crew_agents import (
@@ -35,6 +34,12 @@ from src.services.flow_builder.modules.flow_crew_run import (
 )
 from src.services.flow_builder.modules.flow_final_answer import extract_final_answer
 from src.services.flow_builder.modules.flow_hitl_gate import create_hitl_gate_method
+from src.services.flow_builder.modules.handoff_context import (
+    handoff_budget,
+    literal_placeholders,
+    previous_outputs,
+    previous_outputs_context,
+)
 from src.services.flow_builder.modules.skipped_crew_method import (
     SkippedCrew,
     skipped_listener_stub,
@@ -48,6 +53,17 @@ from src.services.flow_builder.runtime import listen, start
 
 # Initialize logger - use flow logger for flow execution
 logger = LoggerManager.get_instance().flow
+
+
+async def _handoff_text(
+    agent: object, outputs: List[str], group_context: object
+) -> str:
+    """What the description of a task run by ``agent`` says about earlier crews."""
+    if not outputs:
+        return ""
+    limits = await get_model_context_limits(agent, group_context)
+    tools = getattr(agent, "tools", None) or []
+    return previous_outputs_context(outputs, tools, handoff_budget(*limits))
 
 
 async def get_model_context_limits(agent: Any, group_context: Any) -> tuple[int, int]:
@@ -603,13 +619,15 @@ class FlowMethodFactory:
             store_previous_outputs(self, results)
             logger.info("=" * 80)
 
-            # Runtime tasks with the previous output in their descriptions,
+            # Runtime tasks with the previous outputs in their descriptions,
             # cloned so review policies, tools, schemas and the private
-            # identity checkpoints use are kept.
+            # identity checkpoints use are kept. Per task: how much fits depends
+            # on its agent's model, and what to leave out on its agent's tools.
             previous_output = extract_final_answer(results) if results else None
-            context = previous_output_context(previous_output)
+            outputs_before = previous_outputs(results)
             runtime_tasks = []
             for task in listener_tasks:
+                context = await _handoff_text(task.agent, outputs_before, group_context)
                 runtime_tasks.append(task_with_context(task, context))
                 logger.info(
                     "Created runtime task with injected context for agent: %s "
@@ -674,10 +692,14 @@ class FlowMethodFactory:
             inject_chain_outputs(agents, outputs, sources)
 
             # The SECOND crew call site (listener crews): the flow state is
-            # what interpolates the crew's {placeholders}.
+            # what interpolates the crew's {placeholders}. One that is only in
+            # an earlier crew's text stays as written.
             result = await kickoff_flow_crew(
                 crew,
-                crew_inputs_from_state(self),
+                {
+                    **literal_placeholders(outputs_before),
+                    **crew_inputs_from_state(self),
+                },
                 agents,
                 crew_label="Listener crew",
                 timeout_message="Listener crew execution timed out",
