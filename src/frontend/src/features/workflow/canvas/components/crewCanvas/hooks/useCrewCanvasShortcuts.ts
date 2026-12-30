@@ -4,6 +4,7 @@ import useShortcuts from '../../../../../../hooks/global/useShortcuts';
 import { useCrewExecution } from '../../../../../../hooks/workflow/useCrewExecution';
 import { useConnectionGenerator } from '../../../../../../hooks/workflow/useConnectionGenerator';
 import { useDialogHandlers } from '../../../../../../hooks/workflow/useDialogHandlers';
+import { useCanvasEditing } from '../../../hooks/useCanvasEditing';
 import type { useCrewCanvasDialogState } from './useCrewCanvasDialogState';
 import type { SuccessNotice } from './useSuccessNotice';
 
@@ -58,9 +59,17 @@ export const useCrewCanvasShortcuts = (options: CrewCanvasShortcutsOptions) => {
     await handleGenerateConnections();
     return Promise.resolve();
   }, [handleGenerateConnections]);
+  const notify = useCallback((message: string) => {
+    setSuccessMessage(message);
+    setShowSuccess(true);
+  }, [setSuccessMessage, setShowSuccess]);
+  const editing = useCanvasEditing({
+    kind: 'crew', nodes, edges, onNodesChange: options.onNodesChange, onEdgesChange: options.onEdgesChange, notify,
+  });
   const handleDeleteSelected = useDeleteSelected(edges, options.onNodesChange, options.onEdgesChange);
 
   useShortcuts({
+    ...editing,
     flowInstance: reactFlowInstanceRef.current,
     onDeleteSelected: handleDeleteSelected,
     onClearCanvas: options.onClearCanvas,

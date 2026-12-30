@@ -2,7 +2,7 @@
  * The selected session canvas, and the flow canvas's nodes and edges, which
  * live on it (persisted per canvas) rather than in the crew flow manager.
  */
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   applyEdgeChanges,
@@ -37,10 +37,39 @@ type Updater<T> = T[] | ((prev: T[]) => T[]);
 const resolve = <T,>(valueOrUpdater: Updater<T>, previous: T[] | undefined): T[] =>
   typeof valueOrUpdater === 'function' ? valueOrUpdater(previous || []) : valueOrUpdater;
 
+/** The ids selected after these changes, or the same set when none changes that. */
+const selectedAfter = (changes: (NodeChange | EdgeChange)[], selected: ReadonlySet<string>): ReadonlySet<string> => {
+  const next = new Set(selected);
+  for (const change of changes) {
+    if (change.type === 'position' || change.type === 'dimensions') continue;
+    const id = 'item' in change ? change.item.id : change.id;
+    const isSelected = 'item' in change ? change.item.selected : change.type === 'select' && change.selected;
+    if (isSelected) next.add(id);
+    else next.delete(id);
+  }
+  return next.size === selected.size && [...next].every(id => selected.has(id)) ? selected : next;
+};
+
+/**
+ * What is selected on the flow canvas. It is kept here because it is not part of
+ * the flow: the session store is saved on every change, so it ignores selection.
+ */
+const useSelection = <T extends Node | Edge>(items: T[]) => {
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const withSelection = useMemo(
+    () => items.map(item => (Boolean(item.selected) === selected.has(item.id) ? item : { ...item, selected: selected.has(item.id) })),
+    [items, selected],
+  );
+  const track = useCallback((changes: (NodeChange | EdgeChange)[]) => setSelected(ids => selectedAfter(changes, ids)), []);
+  return [withSelection, track] as const;
+};
+
 export const useFlowCanvasState = ({ activeCanvas, getActiveCanvas, updateCanvasFlowNodes, updateCanvasFlowEdges }: ActiveCanvasState) => {
   // CRITICAL: Flow Canvas state from tab manager (persisted per tab)
-  const flowNodes = activeCanvas?.flowNodes || [];
-  const flowEdges = useMemo(() => activeCanvas?.flowEdges || [], [activeCanvas?.flowEdges]);
+  const savedNodes = useMemo(() => activeCanvas?.flowNodes || [], [activeCanvas?.flowNodes]);
+  const savedEdges = useMemo(() => activeCanvas?.flowEdges || [], [activeCanvas?.flowEdges]);
+  const [flowNodes, trackNodes] = useSelection(savedNodes);
+  const [flowEdges, trackEdges] = useSelection(savedEdges);
 
   // Wrappers to update flow nodes/edges in the tab manager
   const setFlowNodes = useCallback((nodesOrUpdater: Updater<Node>) => {
@@ -57,12 +86,14 @@ export const useFlowCanvasState = ({ activeCanvas, getActiveCanvas, updateCanvas
 
   // Flow canvas change handlers
   const onFlowNodesChange = useCallback((changes: NodeChange[]) => {
+    trackNodes(changes);
     setFlowNodes(nds => applyNodeChanges(changes, nds));
-  }, [setFlowNodes]);
+  }, [setFlowNodes, trackNodes]);
 
   const onFlowEdgesChange = useCallback((changes: EdgeChange[]) => {
+    trackEdges(changes);
     setFlowEdges(eds => applyEdgeChanges(changes, eds));
-  }, [setFlowEdges]);
+  }, [setFlowEdges, trackEdges]);
 
   const onFlowConnect = useCallback((connection: Connection) => {
     if (!connection.source || !connection.target) return;

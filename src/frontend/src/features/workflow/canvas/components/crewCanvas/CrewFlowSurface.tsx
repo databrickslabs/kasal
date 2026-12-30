@@ -13,6 +13,7 @@ import ReactFlow, {
 } from 'reactflow';
 import { nodeTypes, edgeTypes } from '../nodeTypes';
 import ManagerNodeController from '../ManagerNodeController';
+import { clearTextSelection } from '../../lib/textSelection';
 
 const CANVAS_EXTENT: [[number, number], [number, number]] = [[-10000, -10000], [10000, 10000]];
 const SNAP_GRID: [number, number] = [15, 15];
@@ -77,6 +78,8 @@ const CrewFlowSurface: React.FC<CrewFlowSurfaceProps> = (props) => (
     snapGrid={SNAP_GRID}
     multiSelectionKeyCode="Shift"
     selectionKeyCode="Shift"
+    onSelectionStart={clearTextSelection}
+    onSelectionEnd={clearTextSelection}
     deleteKeyCode="Delete"
     elevateEdgesOnSelect={false}
     elevateNodesOnSelect={true}

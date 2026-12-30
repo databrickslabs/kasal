@@ -43,13 +43,6 @@ export const useCanvasHandlers = ({
     if (nodes.length > 0) {
       onNodesChange(nodes.map(node => ({ type: 'remove' as const, id: node.id })));
     }
-    
-    // Force a state update to ensure the canvas is completely cleared
-    setTimeout(() => {
-      // Additional cleanup - this ensures any remaining state inconsistencies are resolved
-      onEdgesChange([]);
-      onNodesChange([]);
-    }, 0);
   }, [nodes, edges, onNodesChange, onEdgesChange]);
 
   return {

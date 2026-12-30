@@ -23,6 +23,8 @@ import {
 import { useThemeManager } from '../../../../hooks/workflow/useThemeManager';
 import FlowCanvasControls from './FlowCanvasControls';
 import useShortcuts from '../../../../hooks/global/useShortcuts';
+import { useCanvasEditing } from '../hooks/useCanvasEditing';
+import { clearTextSelection } from '../lib/textSelection';
 import { CrewService } from '../../../../api/workflow/CrewService';
 import { CrewResponse } from '../../../../types/workflow/crew';
 import EdgeConfigDialog, { EdgeConfig } from '../../flows/components/EdgeConfigDialog';
@@ -474,8 +476,11 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
     }
   }, [onNodesChange, onEdgesChange, showTemporaryNotification, edges]);
 
+  const editing = useCanvasEditing({ kind: 'flow', nodes, edges, onNodesChange, onEdgesChange, notify: showTemporaryNotification });
+
   // Initialize shortcuts
   useShortcuts({
+    ...editing,
     flowInstance: reactFlowInstanceRef.current,
     onDeleteSelected: handleDeleteSelected,
     onClearCanvas: handleClearCanvas,
@@ -730,6 +735,8 @@ const FlowCanvas: React.FC<FlowCanvasProps> = ({
             edges={flowEdges}
             onNodesChange={handleNodesChange}
             onEdgesChange={onEdgesChange}
+            onSelectionStart={clearTextSelection}
+            onSelectionEnd={clearTextSelection}
             onConnect={onConnect}
             onEdgeClick={handleEdgeClick}
             onInit={handleInit}
