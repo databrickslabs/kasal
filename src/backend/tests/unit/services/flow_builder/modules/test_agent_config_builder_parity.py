@@ -39,6 +39,12 @@ class TestAgentDataToSpec:
         assert spec["max_iter"] == 9
         assert spec["system_template"] == "SYS"
 
+    def test_disabled_context_window_reaches_the_shared_kwargs(self):
+        """Flow agents must honor the setting too, not only crew agents."""
+        spec = AgentConfig._agent_data_to_spec(_agent(respect_context_window=False))
+        kwargs = build_agent_kwargs(spec, [], "llm")
+        assert kwargs["respect_context_window"] is False
+
     def test_reasoning_config_implies_reasoning_enabled(self):
         """A flow agent node carries reasoning_config but no separate `reasoning`
         flag (the crew path fans out both from the crew). The budget must therefore

@@ -80,6 +80,7 @@ _ADDITIONAL_AGENT_PARAMS = [
     "code_execution_mode",
     "max_context_window_size",
     "max_tokens",
+    "respect_context_window",
     # Date awareness settings (CrewAI 1.9+) — inject current date into agent context
     "inject_date",
     "date_format",

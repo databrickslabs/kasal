@@ -131,7 +131,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ initialData, onCancel, onAgentSav
       code_execution_mode: initialData?.code_execution_mode || 'safe',
       max_retry_limit: initialData?.max_retry_limit || 3,
       use_system_prompt: initialData?.use_system_prompt || true,
-      respect_context_window: initialData?.respect_context_window || true,
+      respect_context_window: initialData?.respect_context_window ?? true,
       embedder_config: initialData?.embedder_config || {
         provider: 'databricks',
         config: {

@@ -76,6 +76,13 @@ class TestBuildAgentKwargs:
         # None values are not propagated
         assert "max_rpm" not in kw
 
+    @pytest.mark.parametrize(
+        "configured, expected", [(False, False), (True, True), (None, True)]
+    )
+    def test_respect_context_window_follows_spec(self, configured, expected):
+        kw = build_agent_kwargs(self._spec(respect_context_window=configured), [], None)
+        assert kw["respect_context_window"] is expected
+
     # ── Reasoning is NOT an Agent kwarg anymore ───────────────────────────────
     # The CrewAI-style planner/replan loop was removed; reasoning is the MODEL's
     # native reasoning budget and lands on the agent's LLM in build_agent_llm.
