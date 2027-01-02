@@ -250,6 +250,7 @@ class AgentConfig:
             "max_rpm",
             "code_execution_mode",
             "max_context_window_size",
+            "respect_context_window",
             "max_tokens",
             "execution_effort",
             "thinking_budget_tokens",
